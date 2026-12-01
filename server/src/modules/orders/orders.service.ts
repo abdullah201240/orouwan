@@ -409,22 +409,61 @@ export class OrdersService {
       throw new BadRequestException('Order items cannot be empty');
     }
 
-    // ── Idempotency check: prevent duplicate orders from retries/double-clicks ──
-    if (dto.idempotencyKey) {
-      const idempotencyRecord = await this.redis.get(
-        `order:idempotency:${dto.idempotencyKey}`,
+    // ── Idempotency check: atomic Redis lock prevents duplicate orders from retries/double-clicks ──
+    const idempotencyRedisKey = dto.idempotencyKey
+      ? `order:idempotency:${dto.idempotencyKey}`
+      : null;
+    let acquiredIdempotencyLock = false;
+
+    if (idempotencyRedisKey) {
+      acquiredIdempotencyLock = await this.redis.setIfNotExists(
+        idempotencyRedisKey,
+        'pending',
+        60,
       );
-      if (idempotencyRecord) {
-        const existingOrderId = parseInt(idempotencyRecord, 10);
-        const existingOrder = await this.prisma.order.findUnique({
-          where: { id: existingOrderId },
-          include: { items: true },
-        });
-        if (existingOrder) {
-          return this.mapOrderToResponse(existingOrder);
+
+      if (!acquiredIdempotencyLock) {
+        const idempotencyRecord = await this.redis.get(idempotencyRedisKey);
+        if (idempotencyRecord && idempotencyRecord !== 'pending') {
+          const existingOrderId = parseInt(idempotencyRecord, 10);
+          if (!Number.isNaN(existingOrderId)) {
+            const existingOrder = await this.prisma.order.findUnique({
+              where: { id: existingOrderId },
+              include: { items: true },
+            });
+            if (existingOrder) {
+              return this.mapOrderToResponse(existingOrder);
+            }
+          }
+          // Stale key (order was deleted) — clear and re-acquire lock
+          await this.redis.del(idempotencyRedisKey);
+          acquiredIdempotencyLock = await this.redis.setIfNotExists(
+            idempotencyRedisKey,
+            'pending',
+            60,
+          );
+          if (!acquiredIdempotencyLock) {
+            throw new BadRequestException(
+              'Order is already being processed. Please wait a moment.',
+            );
+          }
+        } else if (idempotencyRecord === 'pending') {
+          throw new BadRequestException(
+            'Order is already being processed. Please wait a moment.',
+          );
+        } else {
+          // Key expired between setIfNotExists and get — retry once
+          acquiredIdempotencyLock = await this.redis.setIfNotExists(
+            idempotencyRedisKey,
+            'pending',
+            60,
+          );
+          if (!acquiredIdempotencyLock) {
+            throw new BadRequestException(
+              'Order is already being processed. Please wait a moment.',
+            );
+          }
         }
-        // Stale key (order was deleted) — clear and proceed
-        await this.redis.del(`order:idempotency:${dto.idempotencyKey}`);
       }
     }
 
@@ -449,203 +488,225 @@ export class OrdersService {
       totalPrice: number;
     }> = [];
 
-    const variantIds = dto.items.map((item) => item.variantId);
-    const variants = await this.prisma.productVariant.findMany({
-      where: { id: { in: variantIds } },
-      include: {
-        product: true,
-        color: true,
-        inventory: true,
-        images: { where: { sortOrder: 0 }, take: 1 },
-      },
-    });
-    const variantMap = new Map(variants.map((v) => [v.id, v]));
+    let order: Prisma.OrderGetPayload<{ include: { items: true } }>;
 
-    for (const item of dto.items) {
-      const variant = variantMap.get(item.variantId);
-
-      if (!variant || !variant.product) {
-        throw new NotFoundException(`Variant ${item.variantId} not found`);
-      }
-
-      // Check stock availability
-      const inventoryItem = variant.inventory.find(
-        (inv) => inv.size === item.size,
-      );
-      if (!inventoryItem || inventoryItem.stock < item.quantity) {
-        throw new BadRequestException(
-          `Insufficient stock for ${variant.product.name} - Size ${item.size}`,
-        );
-      }
-
-      const price = Number(variant.product.price);
-      const totalPrice = price * item.quantity;
-      subtotal += totalPrice;
-
-      orderItems.push({
-        productId: variant.productId,
-        variantId: item.variantId,
-        productName: variant.product.name,
-        variantName: variant.color?.name || '',
-        size: item.size,
-        color: variant.color?.name || '',
-        imageUrl: variant.images[0]?.imageUrl || '',
-        quantity: item.quantity,
-        price,
-        totalPrice,
-      });
-    }
-
-    // Calculate discount first
-    const discountResult = await this.discounts.calculateDiscounts(
-      orderItems.map((item) => ({
-        productId: item.productId,
-        categoryId: variantMap.get(item.variantId)?.product.categoryId || 0,
-        quantity: item.quantity,
-        price: item.price,
-      })),
-      dto.couponCode,
-      dto.customerEmail,
-      validatedUserId,
-      dto.customerPhone || undefined,
-    );
-
-    const discountAmount = discountResult.totalDiscount;
-    const finalPrice = Math.max(0, subtotal - discountAmount);
-
-    // Calculate shipping cost based on zone and final price (after discounts)
-    const shippingZone = dto.shippingAddress.shippingZone || 'dhaka';
-    const shippingCost = await this.shippingSettings.calculateShippingCost(
-      shippingZone,
-      finalPrice,
-      dto.customerEmail,
-      validatedUserId,
-      undefined,
-      dto.customerPhone || undefined,
-    );
-
-    const total = Math.max(0, finalPrice + shippingCost);
-
-    // Generate order number
-    const orderNumber = await this.generateOrderNumber();
-
-    // Create order with items
-    // Create order, deduct stock, update applied discounts, and clear carts in a single transaction
-    const order = await this.prisma.$transaction(async (tx) => {
-      const createdOrder = await tx.order.create({
-        data: {
-          orderNumber,
-          userId: validatedUserId || null,
-          sessionId: validatedUserId ? null : sessionId,
-          customerName: dto.customerName,
-          customerEmail: dto.customerEmail || '',
-          customerPhone: dto.customerPhone,
-          shippingAddress: {
-            address: dto.shippingAddress.address,
-            apartment: dto.shippingAddress.apartment || null,
-            shippingZone: dto.shippingAddress.shippingZone || 'dhaka',
-          },
-          paymentMethod: dto.paymentMethod,
-          subtotal,
-          shippingCost,
-          discount: discountAmount,
-          discountId: discountResult.appliedDiscounts[0]?.discountId || null,
-          total,
-          notes: dto.notes,
-          items: {
-            create: orderItems,
-          },
-        },
+    try {
+      const variantIds = dto.items.map((item) => item.variantId);
+      const variants = await this.prisma.productVariant.findMany({
+        where: { id: { in: variantIds } },
         include: {
-          items: true,
+          product: true,
+          color: true,
+          inventory: true,
+          images: { where: { sortOrder: 0 }, take: 1 },
         },
       });
+      const variantMap = new Map(variants.map((v) => [v.id, v]));
 
-      // Increment usedCount for the applied discounts
-      for (const applied of discountResult.appliedDiscounts) {
-        await tx.discount.update({
-          where: { id: applied.discountId },
-          data: { usedCount: { increment: 1 } },
-        });
-      }
+      for (const item of dto.items) {
+        const variant = variantMap.get(item.variantId);
 
-      // Clear cart items
-      const sessionIdsToClear = new Set<string>();
-      if (validatedUserId) sessionIdsToClear.add(validatedUserId);
-      if (sessionId) sessionIdsToClear.add(sessionId);
+        if (!variant || !variant.product) {
+          throw new NotFoundException(`Variant ${item.variantId} not found`);
+        }
 
-      if (sessionIdsToClear.size > 0) {
-        await tx.cartItem.updateMany({
-          where: {
-            sessionId: { in: Array.from(sessionIdsToClear) },
-            deletedAt: null,
-          },
-          data: { deletedAt: new Date() },
-        });
-      }
-
-      // Deduct stock immediately at order creation to prevent overselling
-      for (const item of orderItems) {
-        const inventoryItem = await tx.inventoryItem.findFirst({
-          where: {
-            variantId: item.variantId,
-            size: item.size,
-          },
-        });
-
-        if (!inventoryItem) {
+        // Check stock availability
+        const inventoryItem = variant.inventory.find(
+          (inv) => inv.size === item.size,
+        );
+        if (!inventoryItem || inventoryItem.stock < item.quantity) {
           throw new BadRequestException(
-            `Inventory not found for ${item.productName} - Size ${item.size}`,
+            `Insufficient stock for ${variant.product.name} - Size ${item.size}`,
           );
         }
 
-        // Perform relative decrement update immediately. This locks the row and returns the updated state.
-        const updatedInventoryItem = await tx.inventoryItem.update({
-          where: { id: inventoryItem.id },
-          data: { stock: { decrement: item.quantity } },
+        const price = Number(variant.product.price);
+        const totalPrice = price * item.quantity;
+        subtotal += totalPrice;
+
+        orderItems.push({
+          productId: variant.productId,
+          variantId: item.variantId,
+          productName: variant.product.name,
+          variantName: variant.color?.name || '',
+          size: item.size,
+          color: variant.color?.name || '',
+          imageUrl: variant.images[0]?.imageUrl || '',
+          quantity: item.quantity,
+          price,
+          totalPrice,
+        });
+      }
+
+      // Calculate discount first
+      const discountResult = await this.discounts.calculateDiscounts(
+        orderItems.map((item) => ({
+          productId: item.productId,
+          categoryId: variantMap.get(item.variantId)?.product.categoryId || 0,
+          quantity: item.quantity,
+          price: item.price,
+        })),
+        dto.couponCode,
+        dto.customerEmail,
+        validatedUserId,
+        dto.customerPhone || undefined,
+      );
+
+      const discountAmount = discountResult.totalDiscount;
+      const finalPrice = Math.max(0, subtotal - discountAmount);
+
+      // Calculate shipping cost based on zone and final price (after discounts)
+      const shippingZone = dto.shippingAddress.shippingZone || 'dhaka';
+      const shippingCost = await this.shippingSettings.calculateShippingCost(
+        shippingZone,
+        finalPrice,
+        dto.customerEmail,
+        validatedUserId,
+        undefined,
+        dto.customerPhone || undefined,
+      );
+
+      const total = Math.max(0, finalPrice + shippingCost);
+
+      // Generate order number
+      const orderNumber = await this.generateOrderNumber();
+
+      // Create order, deduct stock, update applied discounts, and clear carts in a single transaction
+      order = await this.prisma.$transaction(async (tx) => {
+        const createdOrder = await tx.order.create({
+          data: {
+            orderNumber,
+            userId: validatedUserId || null,
+            sessionId: validatedUserId ? null : sessionId,
+            customerName: dto.customerName,
+            customerEmail: dto.customerEmail || '',
+            customerPhone: dto.customerPhone,
+            shippingAddress: {
+              address: dto.shippingAddress.address,
+              apartment: dto.shippingAddress.apartment || null,
+              shippingZone: dto.shippingAddress.shippingZone || 'dhaka',
+            },
+            paymentMethod: dto.paymentMethod,
+            subtotal,
+            shippingCost,
+            discount: discountAmount,
+            discountId: discountResult.appliedDiscounts[0]?.discountId || null,
+            total,
+            notes: dto.notes,
+            items: {
+              create: orderItems,
+            },
+          },
+          include: {
+            items: true,
+          },
         });
 
-        const newQuantity = updatedInventoryItem.stock;
-        const actualPreviousQuantity = newQuantity + item.quantity;
+        // Atomically enforce usageLimit and increment usedCount for applied discounts
+        for (const applied of discountResult.appliedDiscounts) {
+          const usageLimitRef =
+            tx.discount.fields?.usageLimit ??
+            this.prisma.discount.fields.usageLimit;
+          const updatedDiscount = await tx.discount.updateMany({
+            where: {
+              id: applied.discountId,
+              OR: [
+                { usageLimit: null },
+                { usedCount: { lt: usageLimitRef } },
+              ],
+            },
+            data: { usedCount: { increment: 1 } },
+          });
 
-        if (newQuantity < 0) {
-          throw new BadRequestException(
-            `Insufficient stock for ${item.productName} - Size ${item.size} (available: ${actualPreviousQuantity})`,
-          );
+          if (updatedDiscount.count === 0) {
+            throw new BadRequestException('Coupon code usage limit reached');
+          }
         }
 
-        if (newQuantity <= 10 && actualPreviousQuantity > 10) {
-          lowStockAlerts.push({
-            name: item.productName,
-            sku: inventoryItem.sku,
-            size: item.size,
-            stock: newQuantity,
+        // Clear cart items
+        const sessionIdsToClear = new Set<string>();
+        if (validatedUserId) sessionIdsToClear.add(validatedUserId);
+        if (sessionId) sessionIdsToClear.add(sessionId);
+
+        if (sessionIdsToClear.size > 0) {
+          await tx.cartItem.updateMany({
+            where: {
+              sessionId: { in: Array.from(sessionIdsToClear) },
+              deletedAt: null,
+            },
+            data: { deletedAt: new Date() },
           });
         }
 
-        await tx.stockMovement.create({
-          data: {
-            stockId: inventoryItem.id,
-            movementType: 'OUT',
-            quantity: item.quantity,
-            previousQuantity: actualPreviousQuantity,
-            newQuantity,
-            reason: `Order created: ${orderNumber}`,
-            userId: validatedUserId || 'guest',
-          },
-        });
+        // Deduct stock immediately at order creation to prevent overselling
+        for (const item of orderItems) {
+          const inventoryItem = await tx.inventoryItem.findFirst({
+            where: {
+              variantId: item.variantId,
+              size: item.size,
+            },
+          });
+
+          if (!inventoryItem) {
+            throw new BadRequestException(
+              `Inventory not found for ${item.productName} - Size ${item.size}`,
+            );
+          }
+
+          // Perform relative decrement update immediately. This locks the row and returns the updated state.
+          const updatedInventoryItem = await tx.inventoryItem.update({
+            where: { id: inventoryItem.id },
+            data: { stock: { decrement: item.quantity } },
+          });
+
+          const newQuantity = updatedInventoryItem.stock;
+          const actualPreviousQuantity = newQuantity + item.quantity;
+
+          if (newQuantity < 0) {
+            throw new BadRequestException(
+              `Insufficient stock for ${item.productName} - Size ${item.size} (available: ${actualPreviousQuantity})`,
+            );
+          }
+
+          if (newQuantity <= 10 && actualPreviousQuantity > 10) {
+            lowStockAlerts.push({
+              name: item.productName,
+              sku: inventoryItem.sku,
+              size: item.size,
+              stock: newQuantity,
+            });
+          }
+
+          await tx.stockMovement.create({
+            data: {
+              stockId: inventoryItem.id,
+              movementType: 'OUT',
+              quantity: item.quantity,
+              previousQuantity: actualPreviousQuantity,
+              newQuantity,
+              reason: `Order created: ${orderNumber}`,
+              userId: validatedUserId || 'guest',
+            },
+          });
+        }
+
+        return createdOrder;
+      });
+
+      // Store idempotency key → orderId mapping (TTL: 1 hour)
+      if (idempotencyRedisKey) {
+        await this.redis.set(idempotencyRedisKey, String(order.id), 3600);
+        acquiredIdempotencyLock = false;
       }
-
-      return createdOrder;
-    });
-
-    // Store idempotency key → orderId mapping (TTL: 1 hour)
-    if (dto.idempotencyKey) {
-      await this.redis.set(
-        `order:idempotency:${dto.idempotencyKey}`,
-        String(order.id),
-        3600,
-      );
+    } catch (error) {
+      if (acquiredIdempotencyLock && idempotencyRedisKey) {
+        try {
+          await this.redis.del(idempotencyRedisKey);
+        } catch {
+          // Ignore Redis cleanup failure so original error propagates
+        }
+      }
+      throw error;
     }
 
     // Clear Redis caches outside transaction
@@ -928,6 +989,7 @@ export class OrdersService {
     // Track whether stock was deducted (always true for successfully created orders).
     const stockDeductedStatuses = [
       'pending',
+      'confirmed',
       'processing',
       'shipped',
       'delivered',
@@ -936,11 +998,6 @@ export class OrdersService {
 
     // Handle status-specific logic
     // Stock deduction at 'processing' removed — already done at creation time.
-
-    if (dto.status === 'cancelled' && wasStockDeducted) {
-      // Restore stock when cancelling an order that already had stock deducted
-      await this.restoreStockForOrder(order);
-    }
 
     if (dto.status === 'delivered') {
       updateData.deliveredAt = new Date();
@@ -955,11 +1012,37 @@ export class OrdersService {
       updateData.trackingNumber = dto.trackingNumber;
     }
 
-    const updatedOrder = await this.prisma.order.update({
-      where: { id: orderId },
-      data: updateData,
-      include: { items: true },
-    });
+    let updatedOrder: Prisma.OrderGetPayload<{ include: { items: true } }>;
+
+    if (dto.status === 'cancelled' && wasStockDeducted) {
+      // Atomically transition to cancelled and restore stock inside one transaction
+      // so concurrent cancel calls cannot double-restore stock.
+      updatedOrder = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.order.updateMany({
+          where: { id: orderId, status: { not: 'cancelled' } },
+          data: updateData,
+        });
+
+        if (result.count === 1) {
+          await this.restoreStockForOrder(order, tx);
+        }
+
+        const refreshed = await tx.order.findUnique({
+          where: { id: orderId },
+          include: { items: true },
+        });
+        if (!refreshed) {
+          throw new NotFoundException('Order not found');
+        }
+        return refreshed;
+      });
+    } else {
+      updatedOrder = await this.prisma.order.update({
+        where: { id: orderId },
+        data: updateData,
+        include: { items: true },
+      });
+    }
 
     // ✅ ADD ORDER STATUS EMAIL TO QUEUE
     const emailTypeMap: Record<string, EmailType> = {
@@ -1087,6 +1170,7 @@ export class OrdersService {
 
   private async restoreStockForOrder(
     order: Prisma.OrderGetPayload<{ include: { items: true } }>,
+    txClient?: Prisma.TransactionClient,
   ): Promise<void> {
     const orderData = order as unknown as {
       orderNumber: string;
@@ -1098,20 +1182,24 @@ export class OrdersService {
       }>;
     };
 
-    const inventoryItems = await this.prisma.inventoryItem.findMany({
-      where: {
-        OR: orderData.items.map((item) => ({
-          variantId: item.variantId,
-          size: item.size,
-        })),
-      },
-    });
+    if (!orderData.items || orderData.items.length === 0) {
+      return;
+    }
 
-    const inventoryMap = new Map(
-      inventoryItems.map((inv) => [`${inv.variantId}-${inv.size}`, inv]),
-    );
+    const runRestore = async (tx: Prisma.TransactionClient) => {
+      const inventoryItems = await tx.inventoryItem.findMany({
+        where: {
+          OR: orderData.items.map((item) => ({
+            variantId: item.variantId,
+            size: item.size,
+          })),
+        },
+      });
 
-    await this.prisma.$transaction(async (tx) => {
+      const inventoryMap = new Map(
+        inventoryItems.map((inv) => [`${inv.variantId}-${inv.size}`, inv]),
+      );
+
       for (const item of orderData.items) {
         const inventory = inventoryMap.get(`${item.variantId}-${item.size}`);
 
@@ -1140,7 +1228,13 @@ export class OrdersService {
           },
         });
       }
-    });
+    };
+
+    if (txClient) {
+      await runRestore(txClient);
+    } else {
+      await this.prisma.$transaction(runRestore);
+    }
   }
 
   async getAllOrders(params: {
@@ -1415,6 +1509,7 @@ export class OrdersService {
       itemsUpdated = true;
       const stockDeductedStatuses = [
         'pending',
+        'confirmed',
         'processing',
         'shipped',
         'delivered',
@@ -1468,7 +1563,6 @@ export class OrdersService {
 
       const inventoryUpdates: Array<{
         inventoryId: number;
-        newStock: number;
         movementType: 'IN' | 'OUT';
         delta: number;
         sku: string;
@@ -1508,19 +1602,13 @@ export class OrdersService {
           if (wasStockDeducted) {
             const movementType = deltaQty > 0 ? 'OUT' : 'IN';
             const absDelta = Math.abs(deltaQty);
-            const newStock =
-              movementType === 'OUT'
-                ? inventoryItem.stock - absDelta
-                : inventoryItem.stock + absDelta;
 
             inventoryUpdates.push({
               inventoryId: inventoryItem.id,
-              newStock,
               movementType,
               delta: absDelta,
               sku: inventoryItem.sku,
             });
-            inventoryItem.stock = newStock;
           }
         }
 
@@ -1552,11 +1640,8 @@ export class OrdersService {
               where: { variantId: oldItem.variantId, size: oldItem.size },
             });
             if (inventoryItem) {
-              const previousQuantity = inventoryItem.stock;
-              const newQuantity = previousQuantity + oldItem.quantity;
               inventoryUpdates.push({
                 inventoryId: inventoryItem.id,
-                newStock: newQuantity,
                 movementType: 'IN',
                 delta: oldItem.quantity,
                 sku: inventoryItem.sku,
@@ -1568,23 +1653,35 @@ export class OrdersService {
 
       await this.prisma.$transaction(async (tx) => {
         for (const update of inventoryUpdates) {
-          const invItem = await tx.inventoryItem.findUnique({
+          const updatedInv = await tx.inventoryItem.update({
             where: { id: update.inventoryId },
+            data: {
+              stock:
+                update.movementType === 'OUT'
+                  ? { decrement: update.delta }
+                  : { increment: update.delta },
+            },
           });
-          if (!invItem) continue;
 
-          await tx.inventoryItem.update({
-            where: { id: update.inventoryId },
-            data: { stock: update.newStock },
-          });
+          const newQuantity = updatedInv.stock;
+          const previousQuantity =
+            update.movementType === 'OUT'
+              ? newQuantity + update.delta
+              : newQuantity - update.delta;
+
+          if (update.movementType === 'OUT' && newQuantity < 0) {
+            throw new BadRequestException(
+              `Insufficient stock for SKU ${update.sku} (available: ${previousQuantity})`,
+            );
+          }
 
           await tx.stockMovement.create({
             data: {
               stockId: update.inventoryId,
               movementType: update.movementType,
               quantity: update.delta,
-              previousQuantity: invItem.stock,
-              newQuantity: update.newStock,
+              previousQuantity,
+              newQuantity,
               reason: `Order edit: ${order.orderNumber}`,
               userId: 'admin',
             },

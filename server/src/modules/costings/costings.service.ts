@@ -110,6 +110,9 @@ export class CostingsService {
   async getAccountsOverview() {
     const [ordersAgg, orderCostingAgg, generalCostingAgg, investmentAgg] = await Promise.all([
       this.prisma.order.aggregate({
+        where: {
+          status: { not: 'cancelled' },
+        },
         _sum: {
           total: true,
           receivedAmount: true,

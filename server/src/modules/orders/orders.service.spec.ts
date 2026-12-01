@@ -22,6 +22,7 @@ describe('OrdersService', () => {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       count: jest.fn(),
       aggregate: jest.fn(),
     },
@@ -48,6 +49,8 @@ describe('OrdersService', () => {
     discount: {
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
+      fields: { usageLimit: 'usageLimit' },
     },
     stockMovement: {
       create: jest.fn(),
@@ -63,6 +66,7 @@ describe('OrdersService', () => {
   const mockRedis = {
     get: jest.fn(),
     set: jest.fn(),
+    setIfNotExists: jest.fn(),
     del: jest.fn(),
     incr: jest.fn(),
   };
@@ -473,21 +477,31 @@ describe('OrdersService', () => {
 
     it('should restore stock when cancelling order', async () => {
       const pendingOrder = { ...mockOrder, status: 'pending' };
+      const cancelledOrder = { ...pendingOrder, status: 'cancelled' };
       mockPrisma.order.findUnique.mockResolvedValue(pendingOrder);
-      mockPrisma.order.update.mockResolvedValue({
-        ...pendingOrder,
-        status: 'cancelled',
-      });
-      mockPrisma.inventoryItem.findMany.mockResolvedValue([
-        { id: 1, variantId: 10, size: 'M', stock: 50 },
-      ]);
+      const txOrderUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txOrderFindUnique = jest.fn().mockResolvedValue(cancelledOrder);
+      const txInventoryFindMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 1, variantId: 10, size: 'M', stock: 50 }]);
+      const txInventoryUpdate = jest.fn().mockResolvedValue({ stock: 52 });
+      const txStockMovementCreate = jest.fn();
+
       mockPrisma.$transaction.mockImplementation((fn: any) => {
         return fn({
-          inventoryItem: { update: jest.fn().mockResolvedValue({ stock: 52 }) },
-          stockMovement: { create: jest.fn() },
+          order: {
+            updateMany: txOrderUpdateMany,
+            findUnique: txOrderFindUnique,
+          },
+          inventoryItem: {
+            findMany: txInventoryFindMany,
+            update: txInventoryUpdate,
+          },
+          stockMovement: { create: txStockMovementCreate },
         });
       });
       mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
 
       await service.updateOrderStatus(1, {
         status: 'cancelled',
@@ -495,6 +509,268 @@ describe('OrdersService', () => {
       } as any);
 
       expect(mockPrisma.$transaction).toHaveBeenCalled();
+      expect(txOrderUpdateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1, status: { not: 'cancelled' } },
+        }),
+      );
+      expect(txInventoryUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { increment: 2 } },
+      });
+    });
+
+    it('should restore stock when cancelling a confirmed order', async () => {
+      const confirmedOrder = { ...mockOrder, status: 'confirmed' };
+      const cancelledOrder = { ...confirmedOrder, status: 'cancelled' };
+      mockPrisma.order.findUnique.mockResolvedValue(confirmedOrder);
+      const txOrderUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txOrderFindUnique = jest.fn().mockResolvedValue(cancelledOrder);
+      const txInventoryFindMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 1, variantId: 10, size: 'M', stock: 50 }]);
+      const txInventoryUpdate = jest.fn().mockResolvedValue({ stock: 52 });
+      const txStockMovementCreate = jest.fn();
+
+      mockPrisma.$transaction.mockImplementation((fn: any) => {
+        return fn({
+          order: {
+            updateMany: txOrderUpdateMany,
+            findUnique: txOrderFindUnique,
+          },
+          inventoryItem: {
+            findMany: txInventoryFindMany,
+            update: txInventoryUpdate,
+          },
+          stockMovement: { create: txStockMovementCreate },
+        });
+      });
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.updateOrderStatus(1, {
+        status: 'cancelled',
+        cancelReason: 'Customer request',
+      } as any);
+
+      expect(result.status).toBe('cancelled');
+      expect(txOrderUpdateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1, status: { not: 'cancelled' } },
+        }),
+      );
+      expect(txInventoryUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { increment: 2 } },
+      });
+    });
+
+    it('should not restore stock twice on concurrent cancel calls', async () => {
+      const confirmedOrder = { ...mockOrder, status: 'confirmed' };
+      const cancelledOrder = { ...confirmedOrder, status: 'cancelled' };
+      mockPrisma.order.findUnique.mockResolvedValue(confirmedOrder);
+
+      // Simulate second concurrent cancel where updateMany matches 0 rows
+      const txOrderUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
+      const txOrderFindUnique = jest.fn().mockResolvedValue(cancelledOrder);
+      const txInventoryFindMany = jest.fn();
+      const txInventoryUpdate = jest.fn();
+      const txStockMovementCreate = jest.fn();
+
+      mockPrisma.$transaction.mockImplementation((fn: any) => {
+        return fn({
+          order: {
+            updateMany: txOrderUpdateMany,
+            findUnique: txOrderFindUnique,
+          },
+          inventoryItem: {
+            findMany: txInventoryFindMany,
+            update: txInventoryUpdate,
+          },
+          stockMovement: { create: txStockMovementCreate },
+        });
+      });
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      await service.updateOrderStatus(1, {
+        status: 'cancelled',
+        cancelReason: 'Duplicate cancel',
+      } as any);
+
+      expect(txOrderUpdateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1, status: { not: 'cancelled' } },
+        }),
+      );
+      expect(txInventoryUpdate).not.toHaveBeenCalled();
+      expect(txStockMovementCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createOrder (idempotency & atomic coupon usageLimit)', () => {
+    const baseDto: any = {
+      customerName: 'John Doe',
+      customerEmail: 'john@example.com',
+      customerPhone: '01700000000',
+      shippingAddress: { address: 'Dhaka', shippingZone: 'dhaka' },
+      paymentMethod: 'cod',
+      items: [{ variantId: 10, size: 'M', quantity: 2 }],
+    };
+
+    const mockVariant = {
+      id: 10,
+      productId: 100,
+      product: { id: 100, name: 'T-Shirt', price: 1000, categoryId: 1 },
+      color: { name: 'Red' },
+      inventory: [{ id: 1, variantId: 10, size: 'M', sku: 'TSH-RED-M', stock: 50 }],
+      images: [{ imageUrl: '/img.jpg' }],
+    };
+
+    it('should acquire atomic Redis SET NX EX 60 lock for idempotencyKey and reject concurrent in-flight duplicate', async () => {
+      mockRedis.setIfNotExists.mockResolvedValue(false);
+      mockRedis.get.mockResolvedValue('pending');
+
+      await expect(
+        service.createOrder({ ...baseDto, idempotencyKey: 'idem-123' }, 'sess-1'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockRedis.setIfNotExists).toHaveBeenCalledWith(
+        'order:idempotency:idem-123',
+        'pending',
+        60,
+      );
+    });
+
+    it('should return existing order when idempotencyKey already completed', async () => {
+      mockRedis.setIfNotExists.mockResolvedValue(false);
+      mockRedis.get.mockResolvedValue('1');
+      mockPrisma.order.findUnique.mockResolvedValue(mockOrder);
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.createOrder(
+        { ...baseDto, idempotencyKey: 'idem-done' },
+        'sess-1',
+      );
+
+      expect(result.id).toBe(1);
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('should release idempotency lock if order creation fails so retries can proceed', async () => {
+      mockRedis.setIfNotExists.mockResolvedValue(true);
+      mockPrisma.productVariant.findMany.mockResolvedValue([]); // causes NotFoundException
+
+      await expect(
+        service.createOrder({ ...baseDto, idempotencyKey: 'idem-fail' }, 'sess-1'),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(mockRedis.del).toHaveBeenCalledWith('order:idempotency:idem-fail');
+    });
+
+    it('should enforce coupon usageLimit atomically inside $transaction and reject when count is 0', async () => {
+      mockRedis.setIfNotExists.mockResolvedValue(true);
+      mockRedis.incr.mockResolvedValue(2);
+      mockPrisma.productVariant.findMany.mockResolvedValue([mockVariant]);
+      mockDiscounts.calculateDiscounts.mockResolvedValue({
+        totalDiscount: 200,
+        appliedDiscounts: [{ discountId: 7, name: 'VIP', type: 'percentage', amount: 200 }],
+      });
+      mockShippingSettings.calculateShippingCost.mockResolvedValue(80);
+
+      const txDiscountUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          order: { create: jest.fn().mockResolvedValue(mockOrder) },
+          discount: {
+            updateMany: txDiscountUpdateMany,
+            fields: { usageLimit: 'usageLimit' },
+          },
+          cartItem: { updateMany: jest.fn() },
+          inventoryItem: {
+            findFirst: jest.fn().mockResolvedValue({ id: 1, sku: 'TSH-RED-M', stock: 50 }),
+            update: jest.fn().mockResolvedValue({ id: 1, stock: 48 }),
+          },
+          stockMovement: { create: jest.fn() },
+        }),
+      );
+
+      await expect(
+        service.createOrder(
+          { ...baseDto, couponCode: 'VIP', idempotencyKey: 'idem-coupon' },
+          'sess-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(txDiscountUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: 7,
+          OR: [
+            { usageLimit: null },
+            { usedCount: { lt: expect.anything() } },
+          ],
+        },
+        data: { usedCount: { increment: 1 } },
+      });
+      expect(mockRedis.del).toHaveBeenCalledWith('order:idempotency:idem-coupon');
+    });
+  });
+
+  describe('editOrder (atomic inventory updates)', () => {
+    it('should use atomic increment/decrement on inventoryItem.stock for confirmed orders', async () => {
+      const confirmedOrder = { ...mockOrder, status: 'confirmed' };
+      mockPrisma.order.findUnique.mockResolvedValue(confirmedOrder);
+      mockPrisma.productVariant.findMany.mockResolvedValue([
+        {
+          id: 10,
+          productId: 100,
+          product: { id: 100, name: 'T-Shirt', price: 1000, categoryId: 1 },
+          color: { name: 'Red' },
+          inventory: [{ id: 1, variantId: 10, size: 'M', sku: 'TSH-RED-M', stock: 50 }],
+          images: [{ imageUrl: '/img.jpg' }],
+        },
+      ]);
+
+      const txInventoryUpdate = jest.fn().mockResolvedValue({ id: 1, stock: 47 });
+      const txStockMovementCreate = jest.fn();
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: { update: txInventoryUpdate },
+          stockMovement: { create: txStockMovementCreate },
+          orderItem: { deleteMany: jest.fn(), createMany: jest.fn() },
+        }),
+      );
+      mockPrisma.orderItem.findMany.mockResolvedValue([
+        { ...mockOrder.items[0], quantity: 5, totalPrice: 5000 },
+      ]);
+      mockPrisma.order.update.mockResolvedValue({
+        ...confirmedOrder,
+        subtotal: 5000,
+        total: 5080,
+      });
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      await service.editOrder(1, {
+        items: [{ variantId: 10, size: 'M', quantity: 5 }],
+      } as any);
+
+      // Quantity changed from 2 -> 5 (delta +3 => OUT 3)
+      expect(txInventoryUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { decrement: 3 } },
+      });
+      expect(txStockMovementCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            movementType: 'OUT',
+            quantity: 3,
+            previousQuantity: 50,
+            newQuantity: 47,
+          }),
+        }),
+      );
     });
   });
 

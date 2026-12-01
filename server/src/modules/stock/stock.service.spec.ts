@@ -27,6 +27,7 @@ describe('StockService', () => {
       count: jest.fn(),
     },
     $transaction: jest.fn(),
+    $queryRaw: jest.fn(),
   };
 
   const mockRedis = {
@@ -181,6 +182,49 @@ describe('StockService', () => {
       expect(mockPrisma.$transaction).toHaveBeenCalled();
       expect(mockCacheInvalidation.invalidateStockCache).toHaveBeenCalled();
     });
+
+    it('should use atomic increment when updating existing stock item in create', async () => {
+      const entries = [
+        { variantId: 10, size: 'M', quantity: 15, buyingPrice: 500 },
+      ];
+
+      mockPrisma.inventoryItem.findMany
+        .mockResolvedValueOnce([{ ...mockInventoryItem, id: 1, stock: 50 }]) // existing items
+        .mockResolvedValueOnce([{ sku: 'PRD-CLR-M' }]); // existing SKUs
+      mockPrisma.productVariant.findMany.mockResolvedValue([
+        { id: 10, product: { name: 'Shirt' }, color: { name: 'Red' } },
+      ]);
+
+      const txUpdate = jest.fn().mockResolvedValue({
+        ...mockInventoryItem,
+        stock: 65,
+      });
+      const txMovementCreate = jest.fn().mockResolvedValue({});
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: { update: txUpdate, create: jest.fn() },
+          stockMovement: { create: txMovementCreate },
+        }),
+      );
+
+      await service.create({ entries, notes: 'Restock' });
+
+      expect(txUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1 },
+          data: { stock: { increment: 15 } },
+        }),
+      );
+      expect(txMovementCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            previousQuantity: 50,
+            newQuantity: 65,
+            quantity: 15,
+          }),
+        }),
+      );
+    });
   });
 
   describe('getStats', () => {
@@ -200,21 +244,24 @@ describe('StockService', () => {
       expect(result).toEqual(cachedStats);
     });
 
-    it('should compute stats from database when not cached', async () => {
+    it('should compute exact totalValue as SUM(stock * COALESCE(buying_price, 0)) from database when not cached', async () => {
       mockRedis.get.mockResolvedValue(null);
       mockPrisma.inventoryItem.count
         .mockResolvedValueOnce(100) // total
         .mockResolvedValueOnce(80) // in-stock
         .mockResolvedValueOnce(15) // low-stock
         .mockResolvedValueOnce(5); // out-of-stock
-      mockPrisma.inventoryItem.aggregate
-        .mockResolvedValueOnce({ _sum: { stock: 5000 } })
-        .mockResolvedValueOnce({ _sum: { buyingPrice: 50000 } });
+      mockPrisma.inventoryItem.aggregate.mockResolvedValueOnce({
+        _sum: { stock: 5000 },
+      });
+      mockPrisma.$queryRaw.mockResolvedValueOnce([{ totalValue: '123456.50' }]);
 
       const result = await service.getStats();
 
       expect(result.totalItems).toBe(100);
       expect(result.totalStock).toBe(5000);
+      expect(result.totalValue).toBe(123456.5);
+      expect(mockPrisma.$queryRaw).toHaveBeenCalled();
       expect(mockRedis.set).toHaveBeenCalled();
     });
   });
@@ -252,10 +299,19 @@ describe('StockService', () => {
   });
 
   describe('adjustStock', () => {
-    it('should add stock with IN movement', async () => {
-      mockPrisma.inventoryItem.findUnique.mockResolvedValue(mockInventoryItem);
+    it('should add stock atomically with IN movement', async () => {
       const updated = { ...mockInventoryItem, stock: 70 };
-      mockPrisma.$transaction.mockResolvedValue([updated, {}]);
+      const txUpdate = jest.fn().mockResolvedValue(updated);
+      const txMovementCreate = jest.fn().mockResolvedValue({});
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: {
+            findUnique: jest.fn().mockResolvedValue(mockInventoryItem),
+            update: txUpdate,
+          },
+          stockMovement: { create: txMovementCreate },
+        }),
+      );
 
       const result = await service.adjustStock(
         1,
@@ -264,14 +320,26 @@ describe('StockService', () => {
       );
 
       expect(result.stock).toBe(70);
-      expect(mockPrisma.$transaction).toHaveBeenCalled();
+      expect(txUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { increment: 20 } },
+      });
       expect(mockCacheInvalidation.invalidateStockCache).toHaveBeenCalled();
     });
 
-    it('should reduce stock with OUT movement', async () => {
-      mockPrisma.inventoryItem.findUnique.mockResolvedValue(mockInventoryItem);
+    it('should reduce stock atomically with OUT movement', async () => {
       const updated = { ...mockInventoryItem, stock: 30 };
-      mockPrisma.$transaction.mockResolvedValue([updated, {}]);
+      const txUpdate = jest.fn().mockResolvedValue(updated);
+      const txMovementCreate = jest.fn().mockResolvedValue({});
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: {
+            findUnique: jest.fn().mockResolvedValue(mockInventoryItem),
+            update: txUpdate,
+          },
+          stockMovement: { create: txMovementCreate },
+        }),
+      );
 
       const result = await service.adjustStock(
         1,
@@ -280,12 +348,25 @@ describe('StockService', () => {
       );
 
       expect(result.stock).toBe(30);
+      expect(txUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { decrement: 20 } },
+      });
     });
 
     it('should set stock with ADJUST movement', async () => {
-      mockPrisma.inventoryItem.findUnique.mockResolvedValue(mockInventoryItem);
       const updated = { ...mockInventoryItem, stock: 100 };
-      mockPrisma.$transaction.mockResolvedValue([updated, {}]);
+      const txUpdate = jest.fn().mockResolvedValue(updated);
+      const txMovementCreate = jest.fn().mockResolvedValue({});
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: {
+            findUnique: jest.fn().mockResolvedValue(mockInventoryItem),
+            update: txUpdate,
+          },
+          stockMovement: { create: txMovementCreate },
+        }),
+      );
 
       const result = await service.adjustStock(
         1,
@@ -294,10 +375,22 @@ describe('StockService', () => {
       );
 
       expect(result.stock).toBe(100);
+      expect(txUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: 100 },
+      });
     });
 
     it('should throw NotFoundException when stock item not found', async () => {
-      mockPrisma.inventoryItem.findUnique.mockResolvedValue(null);
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: {
+            findUnique: jest.fn().mockResolvedValue(null),
+            update: jest.fn(),
+          },
+          stockMovement: { create: jest.fn() },
+        }),
+      );
 
       await expect(
         service.adjustStock(

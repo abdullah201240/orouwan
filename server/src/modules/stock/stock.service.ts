@@ -198,19 +198,22 @@ export class StockService {
         const existing = existingMap.get(existingKey);
 
         if (existing) {
-          // Update existing inventory
+          // Update existing inventory atomically
           const updated = await tx.inventoryItem.update({
             where: { id: existing.id },
-            data: { stock: existing.stock + quantity },
+            data: { stock: { increment: quantity } },
             include: { variant: { include: { product: true, color: true } } },
           });
+
+          const newQuantity = updated.stock;
+          const previousQuantity = newQuantity - quantity;
 
           await tx.stockMovement.create({
             data: {
               stockId: existing.id,
               movementType: 'IN',
-              previousQuantity: existing.stock,
-              newQuantity: updated.stock,
+              previousQuantity,
+              newQuantity,
               quantity: quantity,
               reference: timestamp,
               reason: notes || 'Stock added',
@@ -304,24 +307,22 @@ export class StockService {
       lowStockAgg,
       outOfStockAgg,
       totalStockAgg,
-      totalValueAgg,
+      totalValueRows,
     ] = await Promise.all([
       this.prisma.inventoryItem.count(),
       this.prisma.inventoryItem.count({ where: { stock: { gt: 10 } } }),
       this.prisma.inventoryItem.count({ where: { stock: { gt: 0, lte: 10 } } }),
       this.prisma.inventoryItem.count({ where: { stock: { lte: 0 } } }),
       this.prisma.inventoryItem.aggregate({ _sum: { stock: true } }),
-      this.prisma.inventoryItem.aggregate({
-        _sum: { buyingPrice: true },
-        where: { stock: { gt: 0 } },
-      }),
+      this.prisma.$queryRaw<Array<{ totalValue: number | string | null }>>`
+        SELECT COALESCE(SUM(stock * COALESCE(buying_price, 0)), 0) AS "totalValue"
+        FROM "InventoryItem"
+        WHERE stock > 0
+      `,
     ]);
 
     const totalStock = totalStockAgg._sum.stock || 0;
-    const totalValue = totalValueAgg._sum.buyingPrice
-      ? Number(totalValueAgg._sum.buyingPrice) *
-        (totalStock / (totalItemsAgg || 1)) // Approximate average
-      : 0;
+    const totalValue = Number(totalValueRows[0]?.totalValue || 0);
 
     const result = {
       totalItems: totalItemsAgg,
@@ -452,56 +453,89 @@ export class StockService {
   }
 
   async adjustStock(id: number, data: StockAdjustmentDto, userId: string) {
-    const item = await this.prisma.inventoryItem.findUnique({
-      where: { id },
-    });
+    // Wrap inventory lookup + atomic update + stock movement in a transaction
+    // so concurrent adjustments cannot lose updates and both succeed or fail together
+    const { updated, previousQuantity, newQuantity } =
+      await this.prisma.$transaction(async (tx) => {
+        const item = await tx.inventoryItem.findUnique({
+          where: { id },
+        });
 
-    if (!item) {
-      throw new NotFoundException('Stock item not found');
-    }
+        if (!item) {
+          throw new NotFoundException('Stock item not found');
+        }
 
-    let newQuantity: number;
-    switch (data.movementType) {
-      case 'IN':
-        newQuantity = item.stock + data.quantity;
-        break;
-      case 'OUT':
-        newQuantity = item.stock - data.quantity;
-        if (newQuantity < 0) newQuantity = 0;
-        break;
-      case 'ADJUST':
-        newQuantity = data.quantity;
-        break;
-      default:
-        newQuantity = item.stock;
-    }
+        let updatedItem: typeof item;
+        let prevQty: number;
+        let nextQty: number;
 
-    // Wrap inventory update + stock movement in a transaction
-    // so both succeed or both fail together
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.inventoryItem.update({
-        where: { id },
-        data: { stock: newQuantity },
-      }),
-      this.prisma.stockMovement.create({
-        data: {
-          stockId: id,
-          movementType: data.movementType,
-          quantity: data.quantity,
-          previousQuantity: item.stock,
-          newQuantity,
-          reason: data.reason,
-          reference: data.reference,
-          userId,
-        },
-      }),
-    ]);
+        switch (data.movementType) {
+          case 'IN': {
+            updatedItem = await tx.inventoryItem.update({
+              where: { id },
+              data: { stock: { increment: data.quantity } },
+            });
+            nextQty = updatedItem.stock;
+            prevQty = nextQty - data.quantity;
+            break;
+          }
+          case 'OUT': {
+            updatedItem = await tx.inventoryItem.update({
+              where: { id },
+              data: { stock: { decrement: data.quantity } },
+            });
+            prevQty = updatedItem.stock + data.quantity;
+            if (updatedItem.stock < 0) {
+              updatedItem = await tx.inventoryItem.update({
+                where: { id },
+                data: { stock: 0 },
+              });
+            }
+            nextQty = updatedItem.stock;
+            break;
+          }
+          case 'ADJUST': {
+            prevQty = item.stock;
+            updatedItem = await tx.inventoryItem.update({
+              where: { id },
+              data: { stock: data.quantity },
+            });
+            nextQty = updatedItem.stock;
+            break;
+          }
+          default: {
+            prevQty = item.stock;
+            nextQty = item.stock;
+            updatedItem = item;
+            break;
+          }
+        }
+
+        await tx.stockMovement.create({
+          data: {
+            stockId: id,
+            movementType: data.movementType,
+            quantity: data.quantity,
+            previousQuantity: prevQty,
+            newQuantity: nextQty,
+            reason: data.reason,
+            reference: data.reference,
+            userId,
+          },
+        });
+
+        return {
+          updated: updatedItem,
+          previousQuantity: prevQty,
+          newQuantity: nextQty,
+        };
+      });
 
     // Invalidate cache and trigger Next.js revalidation
     await this.invalidateCache();
 
     // Trigger low stock alert if it crossed the threshold (<= 10)
-    if (newQuantity <= 10 && item.stock > 10) {
+    if (newQuantity <= 10 && previousQuantity > 10) {
       this.prisma.inventoryItem
         .findUnique({
           where: { id },

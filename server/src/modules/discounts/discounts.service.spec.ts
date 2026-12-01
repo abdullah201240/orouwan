@@ -218,6 +218,65 @@ describe('DiscountsService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    it('should enforce first-order coupon check when only phone is provided', async () => {
+      const firstOrderCoupon = {
+        ...automaticPercentageDiscount,
+        id: 21,
+        type: 'first_order',
+        isFirstOrderOnly: true,
+        code: 'FIRSTPHONE',
+        value: 20,
+      };
+      mockRedis.get.mockResolvedValue(null);
+      mockPrisma.discount.findMany.mockResolvedValue([]);
+      mockPrisma.discount.findFirst.mockResolvedValue(firstOrderCoupon);
+      mockPrisma.order.count.mockResolvedValue(1);
+      mockRedis.set.mockResolvedValue(undefined);
+
+      await expect(
+        service.calculateDiscounts(
+          items,
+          'FIRSTPHONE',
+          undefined,
+          undefined,
+          '01711111111',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockPrisma.order.count).toHaveBeenCalledWith({
+        where: {
+          OR: [{ customerPhone: '01711111111' }],
+          status: { not: 'cancelled' },
+        },
+      });
+    });
+
+    it('should allow first-order coupon for phone-only guest with 0 previous orders', async () => {
+      const firstOrderCoupon = {
+        ...automaticPercentageDiscount,
+        id: 22,
+        type: 'first_order',
+        isFirstOrderOnly: true,
+        code: 'FIRSTPHONE2',
+        value: 10,
+      };
+      mockRedis.get.mockResolvedValue(null);
+      mockPrisma.discount.findMany.mockResolvedValue([]);
+      mockPrisma.discount.findFirst.mockResolvedValue(firstOrderCoupon);
+      mockPrisma.order.count.mockResolvedValue(0);
+      mockRedis.set.mockResolvedValue(undefined);
+
+      const result = await service.calculateDiscounts(
+        items,
+        'FIRSTPHONE2',
+        undefined,
+        undefined,
+        '01722222222',
+      );
+
+      expect(result.totalDiscount).toBe(200);
+    });
+
     it('should cache automatic discounts', async () => {
       mockRedis.get.mockResolvedValueOnce(
         JSON.stringify([automaticPercentageDiscount]),

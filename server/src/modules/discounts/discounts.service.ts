@@ -156,9 +156,11 @@ export class DiscountsService {
           `First-order coupon detected: ${discount.name} (${discount.code}), type: ${discount.type}, isFirstOrderOnly: ${discount.isFirstOrderOnly}`,
         );
 
-        if (userId || email) {
+        if (userId || email || phone) {
           const count = await getOrderCount();
-          this.logger.debug(`Order count for email ${email}: ${count}`);
+          this.logger.debug(
+            `Order count for customer (userId: ${userId}, email: ${email}, phone: ${phone}): ${count}`,
+          );
 
           if (count > 0) {
             this.logger.debug(
