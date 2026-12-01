@@ -47,10 +47,7 @@ export async function apiGet<T>(
     // On client, we can use default browser behavior.
     cache: options?.cache || (isServer ? undefined : "no-store"),
     credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...options?.headers,
-    },
+    headers: options?.headers,
   });
 
   return handleResponse<T>(response);

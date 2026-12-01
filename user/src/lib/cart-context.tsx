@@ -111,6 +111,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
             try {
               await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/cart/merge`, {
                 method: "POST",
+                credentials: "include",
                 headers: {
                   "Content-Type": "application/json",
                   "x-session-id": userSid,

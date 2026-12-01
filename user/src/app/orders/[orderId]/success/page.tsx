@@ -7,6 +7,7 @@ import { Check, Package, ArrowRight } from "lucide-react";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import { getOrderById } from "@/services/order.service";
+import { getCookie } from "@/lib/cookies";
 import Price from "@/components/common/Price";
 import type { OrderResponse } from "@/services/order.service";
 import { pushToDataLayer } from "@/components/seo/DataLayer";
@@ -40,7 +41,13 @@ export default function OrderSuccessPage() {
   useEffect(() => {
     const fetchOrder = async () => {
       try {
-        const { data } = await getOrderById(orderId);
+        const sessionId =
+          getCookie("cart_session_id") ||
+          (typeof window !== "undefined"
+            ? localStorage.getItem("cart_session_id")
+            : null) ||
+          undefined;
+        const { data } = await getOrderById(orderId, sessionId);
         if (data) {
           setOrder(data);
         }
