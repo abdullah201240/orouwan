@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { StockController } from './stock.controller';
 import { StockService } from './stock.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 describe('StockController', () => {
   let controller: StockController;
@@ -202,6 +203,16 @@ describe('StockController', () => {
 
       expect(results).toEqual([]);
       expect(stockService.adjustStock).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── auth guards ──────────────────────────────────────────────────────
+
+  describe('auth guards', () => {
+    it('protects StockController with class-level JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata('__guards__', StockController);
+      expect(guards).toBeDefined();
+      expect(guards).toContain(JwtAuthGuard);
     });
   });
 });

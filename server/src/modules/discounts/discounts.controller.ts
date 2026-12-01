@@ -14,9 +14,11 @@ import {
 } from '@nestjs/common';
 import { DiscountsService } from './discounts.service';
 import { PrismaService } from '../../config/prisma.service';
-import { DiscountType } from '../../../generated/prisma/client';
+import { Prisma } from '../../../generated/prisma/client';
 import { FastifyRequest } from 'fastify';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { CreateDiscountDto } from './dto/create-discount.dto';
+import { UpdateDiscountDto } from './dto/update-discount.dto';
 
 @Controller('discounts')
 export class DiscountsController {
@@ -26,12 +28,17 @@ export class DiscountsController {
   ) {}
 
   @Post()
-  async create(@Body() data: any) {
-    const { productIds, categoryIds, ...rest } = data;
+  @UseGuards(JwtAuthGuard)
+  async create(@Body() data: CreateDiscountDto) {
+    const { productIds, categoryIds, tiers, ...rest } = data;
 
     return this.prisma.discount.create({
       data: {
         ...rest,
+        tiers:
+          tiers !== undefined
+            ? (tiers as unknown as Prisma.InputJsonValue)
+            : undefined,
         startDate: rest.startDate ? new Date(rest.startDate) : null,
         endDate: rest.endDate ? new Date(rest.endDate) : null,
         value: rest.value ? Number(rest.value) : null,
@@ -86,13 +93,31 @@ export class DiscountsController {
   }
 
   @Put(':id')
-  async update(@Param('id', ParseIntPipe) id: number, @Body() data: any) {
-    const { productIds, categoryIds, products, categories, ...rest } = data;
+  @UseGuards(JwtAuthGuard)
+  async update(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() data: UpdateDiscountDto,
+  ) {
+    const {
+      productIds,
+      categoryIds,
+      products: _products,
+      categories: _categories,
+      tiers,
+      ...rest
+    } = data as UpdateDiscountDto & {
+      products?: unknown;
+      categories?: unknown;
+    };
 
     return this.prisma.discount.update({
       where: { id },
       data: {
         ...rest,
+        tiers:
+          tiers !== undefined
+            ? (tiers as unknown as Prisma.InputJsonValue)
+            : undefined,
         startDate: rest.startDate ? new Date(rest.startDate) : null,
         endDate: rest.endDate ? new Date(rest.endDate) : null,
         value: rest.value ? Number(rest.value) : null,
@@ -115,6 +140,7 @@ export class DiscountsController {
   }
 
   @Delete(':id')
+  @UseGuards(JwtAuthGuard)
   async remove(@Param('id', ParseIntPipe) id: number) {
     return this.prisma.discount.delete({
       where: { id },

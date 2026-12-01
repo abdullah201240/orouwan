@@ -1,5 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { EmailQueueController } from './email-queue.controller';
+import { EmailController } from './email.controller';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 describe('EmailQueueController', () => {
   let controller: EmailQueueController;
@@ -111,6 +113,86 @@ describe('EmailQueueController', () => {
       const result = await controller.getFailedJobs();
 
       expect(result).toEqual([]);
+    });
+
+    it('redacts sensitive resetLink and password fields without mutating source job data', async () => {
+      const resetJobData = {
+        data: {
+          email: 'user@test.com',
+          name: 'Test User',
+          resetLink: 'https://orouwan.com/reset?token=super-secret-token',
+          expiresInSeconds: 3600,
+        },
+      };
+      const welcomeJobData = {
+        email: 'emp@test.com',
+        password: 'TempPassword123!',
+        data: {
+          email: 'emp@test.com',
+          name: 'Employee',
+          password: 'NestedPassword456!',
+        },
+      };
+
+      emailQueue.getFailed.mockResolvedValue([
+        {
+          id: '10',
+          name: 'password-reset',
+          data: resetJobData,
+          failedReason: 'SMTP timeout',
+          finishedOn: 1700000001,
+          attemptsMade: 3,
+        },
+        {
+          id: '11',
+          name: 'employee-welcome',
+          data: welcomeJobData,
+          failedReason: 'SMTP error',
+          finishedOn: 1700000002,
+          attemptsMade: 3,
+        },
+      ]);
+
+      const result = await controller.getFailedJobs();
+
+      expect(result[0].data).toEqual({
+        data: {
+          email: 'user@test.com',
+          name: 'Test User',
+          resetLink: '[REDACTED]',
+          expiresInSeconds: 3600,
+        },
+      });
+      expect(result[1].data).toEqual({
+        email: 'emp@test.com',
+        password: '[REDACTED]',
+        data: {
+          email: 'emp@test.com',
+          name: 'Employee',
+          password: '[REDACTED]',
+        },
+      });
+      // Original job data must not be mutated
+      expect(resetJobData.data.resetLink).toBe(
+        'https://orouwan.com/reset?token=super-secret-token',
+      );
+      expect(welcomeJobData.password).toBe('TempPassword123!');
+    });
+  });
+
+  // ─── auth guards ──────────────────────────────────────────────────────
+
+  describe('auth guards', () => {
+    it('protects EmailQueueController with class-level JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata('__guards__', EmailQueueController);
+      expect(guards).toBeDefined();
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it('protects EmailController with class-level JwtAuthGuard', () => {
+      const guards = Reflect.getMetadata('__guards__', EmailController);
+      expect(guards).toBeDefined();
+      expect(guards).toContain(JwtAuthGuard);
     });
   });
 

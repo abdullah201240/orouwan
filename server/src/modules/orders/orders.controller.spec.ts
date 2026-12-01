@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 // Mock the auth module used by the controller
 jest.mock('../../lib/auth', () => ({
@@ -378,6 +379,38 @@ describe('OrdersController', () => {
 
       expect(ordersService.editOrder).toHaveBeenCalledWith(1, dto);
       expect(result).toEqual({ id: 1 });
+    });
+  });
+
+  // ─── auth guards ──────────────────────────────────────────────────────
+
+  describe('auth guards', () => {
+    it.each([
+      'getAllOrders',
+      'getOrderStats',
+      'updateOrderStatus',
+      'assignDeliveryAgent',
+      'editOrder',
+    ] as const)('protects admin route %s with JwtAuthGuard', (method) => {
+      const guards = Reflect.getMetadata(
+        '__guards__',
+        OrdersController.prototype[method],
+      );
+      expect(guards).toBeDefined();
+      expect(guards).toContain(JwtAuthGuard);
+    });
+
+    it.each([
+      'createOrder',
+      'trackOrder',
+      'getOrder',
+      'getGuestOrders',
+    ] as const)('keeps storefront route %s unguarded by JwtAuthGuard', (method) => {
+      const guards = Reflect.getMetadata(
+        '__guards__',
+        OrdersController.prototype[method],
+      );
+      expect(guards ?? []).not.toContain(JwtAuthGuard);
     });
   });
 });

@@ -27,6 +27,8 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @ApiTags('Stock')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
 @Controller('stock')
 @Throttle({ default: { limit: 20, ttl: 60000 } })
 export class StockController {

@@ -9,6 +9,7 @@ import {
   Headers,
   Request,
   ParseIntPipe,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
@@ -19,6 +20,7 @@ import {
 } from './dto/update-order.dto';
 import { EditOrderDto } from './dto/edit-order.dto';
 import { Public } from '../../common/decorators/public.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { FastifyRequest } from 'fastify';
 import { auth } from '../../lib/auth';
 
@@ -154,6 +156,7 @@ export class OrdersController {
 
   // Admin routes
   @Get('admin')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get all orders (Admin)' })
   @ApiResponse({ status: 200, description: 'All orders retrieved' })
   async getAllOrders(
@@ -183,6 +186,7 @@ export class OrdersController {
   }
 
   @Get('admin/stats')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get order statistics (Admin)' })
   @ApiResponse({ status: 200, description: 'Order statistics retrieved' })
   async getOrderStats() {
@@ -190,6 +194,7 @@ export class OrdersController {
   }
 
   @Patch('admin/:orderId/status')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Update order status (Admin)' })
   @ApiResponse({ status: 200, description: 'Order status updated' })
   async updateOrderStatus(
@@ -201,6 +206,7 @@ export class OrdersController {
   }
 
   @Patch('admin/:orderId/assign')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Assign delivery agent (Admin)' })
   @ApiResponse({ status: 200, description: 'Delivery agent assigned' })
   async assignDeliveryAgent(
@@ -211,6 +217,7 @@ export class OrdersController {
   }
 
   @Patch('admin/:orderId/edit')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary:
       'Edit order items, address, details, and recalculate values (Admin)',

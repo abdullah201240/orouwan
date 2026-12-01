@@ -1,7 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ValidationPipe } from '@nestjs/common';
 import { DiscountsController } from './discounts.controller';
 import { DiscountsService } from './discounts.service';
 import { PrismaService } from '../../config/prisma.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { CreateDiscountDto } from './dto/create-discount.dto';
+import { UpdateDiscountDto } from './dto/update-discount.dto';
 
 describe('DiscountsController', () => {
   let controller: DiscountsController;
@@ -44,10 +48,10 @@ describe('DiscountsController', () => {
 
       await controller.create({
         name: 'Summer Sale',
-        type: 'PERCENTAGE',
-        value: '15',
-        minSpend: '100',
-        usageLimit: '50',
+        type: 'percentage',
+        value: 15,
+        minSpend: 100,
+        usageLimit: 50,
         productIds: [1, 2],
         startDate: '2024-06-01',
       });
@@ -55,7 +59,7 @@ describe('DiscountsController', () => {
       expect(prisma.discount.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           name: 'Summer Sale',
-          type: 'PERCENTAGE',
+          type: 'percentage',
           value: 15,
           minSpend: 100,
           usageLimit: 50,
@@ -70,9 +74,9 @@ describe('DiscountsController', () => {
 
       await controller.create({
         name: 'BOGO',
-        type: 'BOGO',
-        buyQuantity: '2',
-        getQuantity: '1',
+        type: 'bogo',
+        buyQuantity: 2,
+        getQuantity: 1,
         categoryIds: [3],
       });
 
@@ -90,7 +94,7 @@ describe('DiscountsController', () => {
 
       await controller.create({
         name: 'Basic',
-        type: 'FIXED',
+        type: 'fixed_amount',
       });
 
       const callData = prisma.discount.create.mock.calls[0][0].data;
@@ -156,7 +160,7 @@ describe('DiscountsController', () => {
 
       await controller.update(1, {
         name: 'Updated',
-        value: '20',
+        value: 20,
         productIds: [5, 6],
         categoryIds: [7],
         startDate: '2024-07-01',
@@ -181,7 +185,7 @@ describe('DiscountsController', () => {
         name: 'Test',
         products: [{ id: 99 }],
         categories: [{ id: 88 }],
-      });
+      } as UpdateDiscountDto);
 
       const callData = prisma.discount.update.mock.calls[0][0].data;
       // products and categories from body are destructured out, only productIds/categoryIds reconnect
@@ -262,6 +266,133 @@ describe('DiscountsController', () => {
       await expect(controller.uploadImage(1, req)).rejects.toThrow(
         /Upload failed/,
       );
+    });
+  });
+
+  // ─── auth guards ──────────────────────────────────────────────────────
+
+  describe('auth guards', () => {
+    it.each(['create', 'update', 'remove', 'uploadImage'] as const)(
+      'protects admin mutation %s with JwtAuthGuard',
+      (method) => {
+        const guards = Reflect.getMetadata(
+          '__guards__',
+          DiscountsController.prototype[method],
+        );
+        expect(guards).toBeDefined();
+        expect(guards).toContain(JwtAuthGuard);
+      },
+    );
+
+    it.each(['findAll', 'findOne'] as const)(
+      'keeps storefront read route %s public (no JwtAuthGuard)',
+      (method) => {
+        const classGuards = Reflect.getMetadata(
+          '__guards__',
+          DiscountsController,
+        );
+        const methodGuards = Reflect.getMetadata(
+          '__guards__',
+          DiscountsController.prototype[method],
+        );
+        expect(classGuards ?? []).not.toContain(JwtAuthGuard);
+        expect(methodGuards ?? []).not.toContain(JwtAuthGuard);
+      },
+    );
+  });
+
+  // ─── DTO validation ───────────────────────────────────────────────────
+
+  describe('DTO validation (live admin payload compatibility)', () => {
+    const validationPipe = new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    });
+
+    it('accepts full admin create payload including empty strings and string IDs', async () => {
+      const adminPayload = {
+        name: 'Eid Special',
+        description: '',
+        code: undefined,
+        type: 'first_order',
+        value: 15,
+        valueType: 'percentage',
+        buyQuantity: undefined,
+        getQuantity: undefined,
+        minSpend: undefined,
+        startDate: '',
+        endDate: '2026-12-31',
+        usageLimit: 100,
+        isActive: true,
+        isFirstOrderOnly: true,
+        applyToAll: false,
+        tiers: [{ min: 2, value: 10 }],
+        productIds: ['1', '2'],
+        categoryIds: [3],
+      };
+
+      const result = await validationPipe.transform(adminPayload, {
+        type: 'body',
+        metatype: CreateDiscountDto,
+      });
+
+      expect(result).toBeInstanceOf(CreateDiscountDto);
+      expect(result.productIds).toEqual([1, 2]);
+      expect(result.categoryIds).toEqual([3]);
+      expect(result.tiers).toEqual([{ min: 2, value: 10 }]);
+    });
+
+    it('accepts partial admin update payload', async () => {
+      const updatePayload = {
+        name: 'Updated Name',
+        isActive: false,
+        startDate: '',
+        endDate: '',
+        tiers: [],
+        productIds: [],
+        categoryIds: [],
+      };
+
+      const result = await validationPipe.transform(updatePayload, {
+        type: 'body',
+        metatype: UpdateDiscountDto,
+      });
+
+      expect(result).toBeInstanceOf(UpdateDiscountDto);
+      expect(result.name).toBe('Updated Name');
+      expect(result.isActive).toBe(false);
+    });
+
+    it('rejects non-whitelisted fields such as usedCount', async () => {
+      await expect(
+        validationPipe.transform(
+          {
+            name: 'Hack',
+            type: 'percentage',
+            usedCount: 999,
+          },
+          {
+            type: 'body',
+            metatype: CreateDiscountDto,
+          },
+        ),
+      ).rejects.toThrow();
+    });
+
+    it('rejects invalid discount type', async () => {
+      await expect(
+        validationPipe.transform(
+          {
+            name: 'Invalid Type',
+            type: 'not_a_real_type',
+          },
+          {
+            type: 'body',
+            metatype: CreateDiscountDto,
+          },
+        ),
+      ).rejects.toThrow();
     });
   });
 });
