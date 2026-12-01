@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { clsx } from 'clsx';
+import DOMPurify from 'dompurify';
 import {
   Bold,
   Italic,
@@ -59,8 +60,9 @@ export default function RichTextEditor({ value, onChange, placeholder, className
 
   // Initialize editor content
   useEffect(() => {
-    if (editorRef.current && editorRef.current.innerHTML !== value) {
-      editorRef.current.innerHTML = value;
+    const sanitized = typeof window !== 'undefined' ? DOMPurify.sanitize(value) : '';
+    if (editorRef.current && editorRef.current.innerHTML !== sanitized) {
+      editorRef.current.innerHTML = sanitized;
     }
   }, [value]);
 

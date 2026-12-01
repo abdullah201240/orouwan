@@ -7,6 +7,16 @@ import type { ApiResponse } from '@/types/common.types';
 import { config } from '@/lib/config';
 import { authService } from './auth.service';
 
+class HttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+  }
+}
+
 class ApiClient {
   private baseURL: string;
   private timeout: number;
@@ -19,9 +29,13 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+    const method = (options.method || 'GET').toUpperCase();
+    const isIdempotent = method === 'GET' || method === 'HEAD';
+    const maxAttempts = isIdempotent ? this.retries : 1;
     let lastError: Error | null = null;
+    let hasRefreshed = false;
 
-    for (let attempt = 1; attempt <= this.retries; attempt++) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
@@ -47,21 +61,28 @@ class ApiClient {
 
         clearTimeout(timeoutId);
 
-        if (response.status === 401 && attempt === 1) {
+        if (response.status === 401 && !hasRefreshed) {
+          hasRefreshed = true;
           // Try to refresh token via cookies
           const refreshed = await authService.refreshToken();
           if (refreshed) {
+            attempt--;
             continue;
           }
           // Token refresh failed - redirect to login
           authService.logout();
-          window.location.href = '/login';
-          throw new Error('Session expired. Redirecting to login...');
+          if (typeof window !== 'undefined') {
+            window.location.href = '/login';
+          }
+          throw new HttpError('Session expired. Redirecting to login...', 401);
         }
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => null);
-          throw new Error(errorData?.message || `HTTP ${response.status}: ${response.statusText}`);
+          throw new HttpError(
+            errorData?.message || `HTTP ${response.status}: ${response.statusText}`,
+            response.status,
+          );
         }
 
         // Handle 204 No Content
@@ -73,8 +94,13 @@ class ApiClient {
         return { success: true, data: data as T };
       } catch (error) {
         lastError = error instanceof Error ? error : new Error('Unknown error');
-        if (lastError.message.includes('HTTP 4')) break;
-        if (attempt < this.retries) {
+        if (lastError instanceof HttpError && lastError.status >= 400 && lastError.status < 500) {
+          break;
+        }
+        if (!isIdempotent) {
+          break;
+        }
+        if (attempt < maxAttempts) {
           await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
         }
       }
@@ -134,10 +160,11 @@ class ApiClient {
   }
 
   async postFormDataWithTimeout<T>(url: string, formData: FormData, timeout: number): Promise<ApiResponse<T>> {
-    // Create a separate request with custom timeout for file uploads
+    // Create a separate request with custom timeout for file uploads (POST is non-idempotent: no retries except 1x 401 token refresh)
     let lastError: Error | null = null;
+    let hasRefreshed = false;
 
-    for (let attempt = 1; attempt <= this.retries; attempt++) {
+    for (let attempt = 1; attempt <= 1; attempt++) {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeout);
@@ -151,19 +178,26 @@ class ApiClient {
 
         clearTimeout(timeoutId);
 
-        if (response.status === 401 && attempt === 1) {
+        if (response.status === 401 && !hasRefreshed) {
+          hasRefreshed = true;
           const refreshed = await authService.refreshToken();
           if (refreshed) {
+            attempt--;
             continue;
           }
           authService.logout();
-          window.location.href = '/login';
-          throw new Error('Session expired. Redirecting to login...');
+          if (typeof window !== 'undefined') {
+            window.location.href = '/login';
+          }
+          throw new HttpError('Session expired. Redirecting to login...', 401);
         }
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => null);
-          throw new Error(errorData?.message || `HTTP ${response.status}: ${response.statusText}`);
+          throw new HttpError(
+            errorData?.message || `HTTP ${response.status}: ${response.statusText}`,
+            response.status,
+          );
         }
 
         if (response.status === 204) {
@@ -174,17 +208,14 @@ class ApiClient {
         return { success: true, data: data as T };
       } catch (error) {
         lastError = error instanceof Error ? error : new Error('Unknown error');
-        if (lastError.message.includes('HTTP 4')) break;
-        if (attempt < this.retries) {
-          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
-        }
+        break;
       }
     }
 
     return {
       success: false,
       data: {} as T,
-      error: lastError?.message || 'Request failed after retries',
+      error: lastError?.message || 'Request failed',
     };
   }
 }

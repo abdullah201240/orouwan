@@ -1,12 +1,22 @@
-import { redirect } from 'next/navigation';
+'use client';
+
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/context/AuthContext';
 
 export default function AdminRoot() {
-  // Check if user is authenticated
-  const isAuthenticated = typeof window !== 'undefined' && localStorage.getItem('admin-auth') === 'true';
-  
-  if (isAuthenticated) {
-    redirect('/dashboard');
-  } else {
-    redirect('/login');
-  }
+  const router = useRouter();
+  const { isAuthenticated, isLoading } = useAuth();
+
+  useEffect(() => {
+    if (!isLoading) {
+      router.replace(isAuthenticated ? '/dashboard' : '/login');
+    }
+  }, [isLoading, isAuthenticated, router]);
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background">
+      <div className="h-8 w-8 animate-spin rounded-full border-4 border-muted border-t-primary" />
+    </div>
+  );
 }

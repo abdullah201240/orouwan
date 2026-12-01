@@ -29,7 +29,7 @@ export interface Discount {
 
 export const discountsService = {
   getAll: async (params?: { isActive?: boolean }) => {
-    const response = await apiClient.get<Discount[]>("/discounts", { params });
+    const response = await apiClient.get<Discount[]>("/discounts", params);
     return response.data;
   },
 

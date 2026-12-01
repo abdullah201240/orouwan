@@ -2,6 +2,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Image from 'next/image';
+import DOMPurify from 'dompurify';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, Edit, Tag, Calendar, Eye, Truck } from 'lucide-react';
 import { categoriesService } from '@/services/categories.service';
@@ -189,7 +190,9 @@ export default function ViewCategoryPage() {
             {category.shippingDetails ? (
               <div 
                 className="prose prose-sm max-w-none text-muted-foreground"
-                dangerouslySetInnerHTML={{ __html: category.shippingDetails }}
+                dangerouslySetInnerHTML={{
+                  __html: typeof window !== 'undefined' ? DOMPurify.sanitize(category.shippingDetails) : '',
+                }}
               />
             ) : (
               <p className="text-base text-muted-foreground">No shipping details configured</p>

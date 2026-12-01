@@ -20,7 +20,16 @@ class AuthServiceClass {
   private loadFromStorage(): void {
     if (typeof window === 'undefined') return;
     const u = localStorage.getItem(STORAGE_KEYS.USER);
-    this.user = u ? JSON.parse(u) : null;
+    if (!u) {
+      this.user = null;
+      return;
+    }
+    try {
+      this.user = JSON.parse(u);
+    } catch {
+      localStorage.removeItem(STORAGE_KEYS.USER);
+      this.user = null;
+    }
   }
 
   private saveUserToStorage(user: AuthUser, mustChangePassword: boolean): void {
@@ -31,6 +40,8 @@ class AuthServiceClass {
   }
 
   private startTokenMonitor(): void {
+    if (typeof window === 'undefined') return;
+    if (this.tokenCheckInterval) return;
     // Check token validity every 30 seconds
     this.tokenCheckInterval = setInterval(async () => {
       if (this.user && !await this.checkTokenValidity()) {
@@ -76,6 +87,7 @@ class AuthServiceClass {
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.message || 'Login failed' };
       this.saveUserToStorage(data.user, data.mustChangePassword);
+      this.startTokenMonitor();
       return { success: true, user: data.user, mustChangePassword: data.mustChangePassword };
     } catch (e) {
       return { success: false, error: e instanceof Error ? e.message : 'Network error' };
@@ -100,7 +112,7 @@ class AuthServiceClass {
       if (!res.ok) { this.clearStorage(); return false; }
       await res.json();
       if (this.user) {
-        this.saveUserToStorage(this.user, false);
+        this.saveUserToStorage(this.user, this.user.mustChangePassword ?? false);
       }
       return true;
     } catch { this.clearStorage(); return false; }
