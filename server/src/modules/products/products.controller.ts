@@ -16,7 +16,6 @@ import {
   BadRequestException,
   InternalServerErrorException,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import {
   ApiTags,
   ApiOperation,
@@ -37,7 +36,6 @@ import { CleanupService } from './cleanup.service';
 
 @ApiTags('Products')
 @Controller('products')
-@Throttle({ default: { limit: 20, ttl: 60000 } })
 export class ProductsController {
   constructor(
     private readonly productsService: ProductsService,

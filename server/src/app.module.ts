@@ -45,7 +45,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
       isGlobal: true,
       load: [envConfig],
     }),
-    ThrottlerModule.forRoot([{ ttl: 60000, limit: 120 }]),
+    ThrottlerModule.forRoot([{ ttl: 60000, limit: 300 }]),
     ScheduleModule.forRoot(), // Required for cron jobs
     PrismaModule,
     RedisModule,

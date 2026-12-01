@@ -13,7 +13,6 @@ import {
   Req,
   ParseIntPipe,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import {
   ApiTags,
   ApiOperation,
@@ -29,7 +28,6 @@ import { Public } from '../../common/decorators/public.decorator';
 
 @ApiTags('Popup')
 @Controller('popup')
-@Throttle({ default: { limit: 20, ttl: 60000 } })
 export class PopupController {
   constructor(private readonly popupService: PopupService) {}
 

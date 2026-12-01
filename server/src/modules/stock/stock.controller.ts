@@ -9,7 +9,6 @@ import {
   Req,
   ParseIntPipe,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import {
   ApiTags,
   ApiOperation,
@@ -30,7 +29,6 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('stock')
-@Throttle({ default: { limit: 20, ttl: 60000 } })
 export class StockController {
   constructor(private readonly stockService: StockService) {}
 
