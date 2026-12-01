@@ -163,4 +163,41 @@ describe('AuthService', () => {
       await expect(service.validateUser('1')).rejects.toThrow();
     });
   });
+
+  describe('token revocation and blacklist', () => {
+    it('isTokenBlacklisted returns true after logout revokes the token', async () => {
+      const store = new Map<string, string>();
+      mockRedisService.set.mockImplementation((key: string, value: string) => {
+        store.set(key, value);
+        return Promise.resolve('OK');
+      });
+      mockRedisService.exists.mockImplementation((key: string) =>
+        Promise.resolve(store.has(key)),
+      );
+
+      await service.logout('user-1', 'jti-123');
+
+      const blacklisted = await service.isTokenBlacklisted('jti-123');
+      expect(blacklisted).toBe(true);
+      expect(mockRedisService.exists).toHaveBeenCalledWith(
+        'token:blacklist:jti-123:access',
+      );
+    });
+
+    it('isTokenBlacklisted returns true after revokeToken(jti, "access")', async () => {
+      const store = new Map<string, string>();
+      mockRedisService.set.mockImplementation((key: string, value: string) => {
+        store.set(key, value);
+        return Promise.resolve('OK');
+      });
+      mockRedisService.exists.mockImplementation((key: string) =>
+        Promise.resolve(store.has(key)),
+      );
+
+      await (service as any).revokeToken('jti-access-only', 'access');
+
+      expect(await service.isTokenBlacklisted('jti-access-only')).toBe(true);
+      expect(await service.isTokenBlacklisted('jti-other')).toBe(false);
+    });
+  });
 });

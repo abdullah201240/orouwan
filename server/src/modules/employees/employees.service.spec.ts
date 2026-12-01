@@ -24,13 +24,17 @@ describe('EmployeesService', () => {
     formatImageUrl: jest.fn(),
   };
 
+  const mockEmailQueue = {
+    add: jest.fn(),
+  };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EmployeesService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: StorageService, useValue: mockStorageService },
-        { provide: 'BullQueue_email-queue', useValue: { add: jest.fn() } },
+        { provide: 'BullQueue_email-queue', useValue: mockEmailQueue },
       ],
     }).compile();
 
@@ -162,6 +166,159 @@ describe('EmployeesService', () => {
       const result = await service.remove('1');
 
       expect(result).toHaveProperty('message');
+    });
+  });
+
+  describe('password security and omission', () => {
+    it('create omits password and generates a random temporary password (not employee123)', async () => {
+      mockPrismaService.employee.findUnique.mockResolvedValue(null);
+      mockPrismaService.employee.create.mockResolvedValue({
+        id: '1',
+        name: 'Alice',
+        email: 'alice@test.com',
+      });
+
+      const result = await service.create({
+        name: 'Alice',
+        email: 'alice@test.com',
+      });
+
+      expect(mockPrismaService.employee.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          omit: { password: true },
+        }),
+      );
+      expect(result).not.toHaveProperty('password');
+
+      const queuedPayload = mockEmailQueue.add.mock.calls[0][1];
+      expect(queuedPayload.data.password).toBeDefined();
+      expect(queuedPayload.data.password).not.toBe('employee123');
+      expect(queuedPayload.data.password.length).toBeGreaterThanOrEqual(12);
+    });
+
+    it('update omits password from returned employee', async () => {
+      mockPrismaService.employee.findUnique.mockResolvedValueOnce({
+        id: '1',
+        email: 'a@test.com',
+      });
+      mockPrismaService.employee.update.mockResolvedValue({
+        id: '1',
+        name: 'Updated',
+      });
+
+      const result = await service.update('1', { name: 'Updated' });
+
+      expect(mockPrismaService.employee.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          omit: { password: true },
+        }),
+      );
+      expect(result).not.toHaveProperty('password');
+    });
+
+    it('uploadImage omits password from returned employee', async () => {
+      mockPrismaService.employee.findUnique.mockResolvedValue({
+        id: '1',
+        imageKitId: null,
+      });
+      mockStorageService.uploadFile.mockResolvedValue({
+        url: 'https://cdn/img.png',
+        path: 'employees/img.png',
+      });
+      mockPrismaService.employee.update.mockResolvedValue({
+        id: '1',
+        image: 'https://cdn/img.png',
+      });
+
+      const result = await service.uploadImage(
+        '1',
+        Buffer.from('img'),
+        'img.png',
+      );
+
+      expect(mockPrismaService.employee.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          omit: { password: true },
+        }),
+      );
+      expect(result).not.toHaveProperty('password');
+    });
+
+    it('deleteImage omits password from returned employee', async () => {
+      mockPrismaService.employee.findUnique.mockResolvedValue({
+        id: '1',
+        imageKitId: null,
+      });
+      mockPrismaService.employee.update.mockResolvedValue({
+        id: '1',
+        image: null,
+      });
+
+      const result = await service.deleteImage('1');
+
+      expect(mockPrismaService.employee.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          omit: { password: true },
+        }),
+      );
+      expect(result).not.toHaveProperty('password');
+    });
+
+    it('changePassword omits password from returned employee', async () => {
+      const bcrypt = await import('bcrypt');
+      const existingHash = await bcrypt.hash('oldpass', 4);
+      mockPrismaService.employee.findUnique.mockResolvedValue({
+        id: '1',
+        password: existingHash,
+      });
+      mockPrismaService.employee.update.mockResolvedValue({
+        id: '1',
+        mustChangePassword: false,
+      });
+
+      const result = await service.changePassword('1', 'oldpass', 'newpass123');
+
+      expect(mockPrismaService.employee.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          omit: { password: true },
+        }),
+      );
+      expect(result).not.toHaveProperty('password');
+    });
+
+    it('resetPassword omits password and generates unique random temporary passwords (not employee123)', async () => {
+      mockPrismaService.employee.findUnique.mockResolvedValue({
+        id: '1',
+        name: 'Alice',
+        email: 'alice@test.com',
+        departmentId: null,
+        designationId: null,
+      });
+      mockPrismaService.employee.update.mockResolvedValue({
+        id: '1',
+        name: 'Alice',
+        email: 'alice@test.com',
+        mustChangePassword: true,
+      });
+
+      const first = await service.resetPassword('1');
+      const second = await service.resetPassword('1');
+
+      expect(mockPrismaService.employee.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          omit: { password: true },
+        }),
+      );
+      expect(first).not.toHaveProperty('password');
+      expect(second).not.toHaveProperty('password');
+
+      const firstTempPassword = mockEmailQueue.add.mock.calls[0][1].data.password;
+      const secondTempPassword = mockEmailQueue.add.mock.calls[1][1].data.password;
+
+      expect(firstTempPassword).not.toBe('employee123');
+      expect(secondTempPassword).not.toBe('employee123');
+      expect(firstTempPassword).not.toBe(secondTempPassword);
+      expect(firstTempPassword.length).toBeGreaterThanOrEqual(12);
     });
   });
 });

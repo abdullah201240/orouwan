@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBody } from '@nestjs/swagger';
 import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import {
   LoginDto,
@@ -40,6 +41,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly jwtService: JwtService,
+    private readonly config: ConfigService,
   ) {}
 
   @Post('login')
@@ -66,7 +68,7 @@ export class AuthController {
       httpOnly: true,
       secure: isProduction,
       sameSite: 'strict',
-      maxAge: 24 * 60 * 60 * 1000, // 24 hours
+      maxAge: 24 * 60 * 60, // 24 hours in seconds
       path: '/',
     });
 
@@ -74,7 +76,7 @@ export class AuthController {
       httpOnly: true,
       secure: isProduction,
       sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      maxAge: 7 * 24 * 60 * 60, // 7 days in seconds
       path: '/auth/refresh',
     });
 
@@ -112,7 +114,7 @@ export class AuthController {
       httpOnly: true,
       secure: isProduction,
       sameSite: 'strict',
-      maxAge: 24 * 60 * 60 * 1000,
+      maxAge: 24 * 60 * 60,
       path: '/',
     });
 
@@ -120,7 +122,7 @@ export class AuthController {
       httpOnly: true,
       secure: isProduction,
       sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: 7 * 24 * 60 * 60,
       path: '/auth/refresh',
     });
 
@@ -152,16 +154,50 @@ export class AuthController {
     res?.clearCookie('access_token', { path: '/' });
     res?.clearCookie('refresh_token', { path: '/auth/refresh' });
 
-    // Try to revoke token if it exists
+    // Try to revoke token if a validly signed token exists
     try {
-      const token = req.cookies?.access_token || req.cookies?.refresh_token;
-      if (token) {
-        const decoded = this.jwtService.decode(token);
-        if (decoded?.jti && decoded?.sub) {
-          await this.authService
-            .logout(decoded.sub, decoded.jti)
-            .catch(() => {});
+      const accessToken = req.cookies?.access_token;
+      const refreshToken = req.cookies?.refresh_token;
+      let verified: { sub?: string; jti?: string } | null = null;
+
+      if (accessToken) {
+        const accessSecret =
+          this.config.get<string>('JWT_SECRET') ||
+          this.config.get<string>('env.jwtSecret');
+        try {
+          verified = this.jwtService.verify<{ sub?: string; jti?: string }>(
+            accessToken,
+            {
+              secret: accessSecret,
+              ignoreExpiration: true,
+            },
+          );
+        } catch {
+          verified = null;
         }
+      }
+
+      if (!verified && refreshToken) {
+        const refreshSecret =
+          this.config.get<string>('JWT_REFRESH_SECRET') ||
+          this.config.get<string>('env.jwtRefreshSecret');
+        try {
+          verified = this.jwtService.verify<{ sub?: string; jti?: string }>(
+            refreshToken,
+            {
+              secret: refreshSecret,
+              ignoreExpiration: true,
+            },
+          );
+        } catch {
+          verified = null;
+        }
+      }
+
+      if (verified?.jti && verified?.sub) {
+        await this.authService
+          .logout(verified.sub, verified.jti)
+          .catch(() => {});
       }
     } catch {
       // Logout must always succeed — ignore token revocation errors

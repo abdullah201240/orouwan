@@ -2,12 +2,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../redis/redis.service';
 
 describe('AuthController', () => {
   let controller: AuthController;
   let authService: { [key: string]: jest.Mock };
   let jwtService: { [key: string]: jest.Mock };
+  let configService: { get: jest.Mock };
 
   const mockRes = () =>
     ({
@@ -21,7 +23,7 @@ describe('AuthController', () => {
     authService = {
       login: jest.fn(),
       refreshToken: jest.fn(),
-      logout: jest.fn(),
+      logout: jest.fn().mockResolvedValue({ message: 'Logged out successfully' }),
       revokeAllSessions: jest.fn(),
       getSessions: jest.fn(),
       changePassword: jest.fn(),
@@ -33,6 +35,19 @@ describe('AuthController', () => {
 
     jwtService = {
       decode: jest.fn(),
+      verify: jest.fn(),
+    };
+
+    configService = {
+      get: jest.fn().mockImplementation((key: string) => {
+        const map: Record<string, string> = {
+          JWT_SECRET: 'test-access-secret',
+          JWT_REFRESH_SECRET: 'test-refresh-secret',
+          'env.jwtSecret': 'test-access-secret',
+          'env.jwtRefreshSecret': 'test-refresh-secret',
+        };
+        return map[key];
+      }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -40,6 +55,7 @@ describe('AuthController', () => {
       providers: [
         { provide: AuthService, useValue: authService },
         { provide: JwtService, useValue: jwtService },
+        { provide: ConfigService, useValue: configService },
         { provide: RedisService, useValue: { get: jest.fn(), set: jest.fn() } },
       ],
     }).compile();
@@ -75,12 +91,20 @@ describe('AuthController', () => {
       expect(res.setCookie).toHaveBeenCalledWith(
         'access_token',
         'at-123',
-        expect.objectContaining({ httpOnly: true, path: '/' }),
+        expect.objectContaining({
+          httpOnly: true,
+          path: '/',
+          maxAge: 24 * 60 * 60,
+        }),
       );
       expect(res.setCookie).toHaveBeenCalledWith(
         'refresh_token',
         'rt-456',
-        expect.objectContaining({ httpOnly: true, path: '/auth/refresh' }),
+        expect.objectContaining({
+          httpOnly: true,
+          path: '/auth/refresh',
+          maxAge: 7 * 24 * 60 * 60,
+        }),
       );
       // Tokens must be stripped from the response body
       expect(res.send).toHaveBeenCalledWith(
@@ -142,12 +166,20 @@ describe('AuthController', () => {
       expect(res.setCookie).toHaveBeenCalledWith(
         'access_token',
         'new-at',
-        expect.any(Object),
+        expect.objectContaining({
+          httpOnly: true,
+          path: '/',
+          maxAge: 24 * 60 * 60,
+        }),
       );
       expect(res.setCookie).toHaveBeenCalledWith(
         'refresh_token',
         'new-rt',
-        expect.any(Object),
+        expect.objectContaining({
+          httpOnly: true,
+          path: '/auth/refresh',
+          maxAge: 7 * 24 * 60 * 60,
+        }),
       );
       // Tokens stripped from response
       expect(res.send).toHaveBeenCalledWith(
@@ -159,9 +191,9 @@ describe('AuthController', () => {
   // ─── logout ───────────────────────────────────────────────────────────
 
   describe('logout', () => {
-    it('clears cookies and returns success message', async () => {
+    it('verifies access_token signature (ignoring expiration), clears cookies, and revokes session', async () => {
       const res = mockRes();
-      jwtService.decode.mockReturnValue({ sub: 'u1', jti: 'session-1' });
+      jwtService.verify.mockReturnValue({ sub: 'u1', jti: 'session-1' });
       const req = {
         cookies: { access_token: 'at', refresh_token: 'rt' },
       } as any;
@@ -174,8 +206,51 @@ describe('AuthController', () => {
       expect(res.clearCookie).toHaveBeenCalledWith('refresh_token', {
         path: '/auth/refresh',
       });
-      expect(jwtService.decode).toHaveBeenCalledWith('at');
+      expect(jwtService.decode).not.toHaveBeenCalled();
+      expect(jwtService.verify).toHaveBeenCalledWith('at', {
+        secret: 'test-access-secret',
+        ignoreExpiration: true,
+      });
       expect(authService.logout).toHaveBeenCalledWith('u1', 'session-1');
+      expect(res.send).toHaveBeenCalledWith({
+        message: 'Logged out successfully',
+      });
+    });
+
+    it('falls back to verifying refresh_token with refresh secret when access_token is absent', async () => {
+      const res = mockRes();
+      jwtService.verify.mockReturnValue({ sub: 'u2', jti: 'session-2' });
+      const req = {
+        cookies: { refresh_token: 'rt' },
+      } as any;
+
+      await controller.logout(req, res);
+
+      expect(jwtService.decode).not.toHaveBeenCalled();
+      expect(jwtService.verify).toHaveBeenCalledWith('rt', {
+        secret: 'test-refresh-secret',
+        ignoreExpiration: true,
+      });
+      expect(authService.logout).toHaveBeenCalledWith('u2', 'session-2');
+      expect(res.send).toHaveBeenCalledWith({
+        message: 'Logged out successfully',
+      });
+    });
+
+    it('ignores forged/tampered tokens that fail signature verification and still clears cookies', async () => {
+      const res = mockRes();
+      jwtService.verify.mockImplementation(() => {
+        throw new Error('invalid signature');
+      });
+      const req = {
+        cookies: { access_token: 'forged-at', refresh_token: 'forged-rt' },
+      } as any;
+
+      await controller.logout(req, res);
+
+      expect(jwtService.decode).not.toHaveBeenCalled();
+      expect(authService.logout).not.toHaveBeenCalled();
+      expect(res.clearCookie).toHaveBeenCalledTimes(2);
       expect(res.send).toHaveBeenCalledWith({
         message: 'Logged out successfully',
       });
@@ -188,6 +263,7 @@ describe('AuthController', () => {
       await controller.logout(req, res);
 
       expect(res.clearCookie).toHaveBeenCalled();
+      expect(jwtService.verify).not.toHaveBeenCalled();
       expect(jwtService.decode).not.toHaveBeenCalled();
       expect(authService.logout).not.toHaveBeenCalled();
       expect(res.send).toHaveBeenCalledWith({
@@ -197,7 +273,7 @@ describe('AuthController', () => {
 
     it('succeeds even when token revocation throws', async () => {
       const res = mockRes();
-      jwtService.decode.mockReturnValue({ sub: 'u1', jti: 's1' });
+      jwtService.verify.mockReturnValue({ sub: 'u1', jti: 's1' });
       authService.logout.mockRejectedValue(new Error('DB error'));
       const req = { cookies: { access_token: 'at' } } as any;
 
@@ -209,9 +285,9 @@ describe('AuthController', () => {
       });
     });
 
-    it('skips logout when decoded token has no jti', async () => {
+    it('skips logout when verified token has no jti', async () => {
       const res = mockRes();
-      jwtService.decode.mockReturnValue({ sub: 'u1' }); // no jti
+      jwtService.verify.mockReturnValue({ sub: 'u1' }); // no jti
       const req = { cookies: { access_token: 'at' } } as any;
 
       await controller.logout(req, res);

@@ -16,8 +16,7 @@ import {
   EmployeeQueryDto,
 } from './dto/employee.dto';
 import * as bcrypt from 'bcrypt';
-
-const DEFAULT_PASSWORD = 'employee123';
+import * as crypto from 'crypto';
 
 @Injectable()
 export class EmployeesService {
@@ -27,6 +26,10 @@ export class EmployeesService {
     private readonly storage: StorageService,
     @InjectQueue('email-queue') private readonly emailQueue: Queue,
   ) {}
+
+  private generateTemporaryPassword(): string {
+    return crypto.randomBytes(9).toString('base64url');
+  }
 
   async create(createDto: CreateEmployeeDto) {
     const existing = await this.prisma.employee.findUnique({
@@ -55,7 +58,8 @@ export class EmployeesService {
       }
     }
 
-    const hashedPassword = await bcrypt.hash(DEFAULT_PASSWORD, 10);
+    const temporaryPassword = this.generateTemporaryPassword();
+    const hashedPassword = await bcrypt.hash(temporaryPassword, 10);
 
     const employee = await this.prisma.employee.create({
       data: {
@@ -72,6 +76,7 @@ export class EmployeesService {
         notes: createDto.notes,
         mustChangePassword: true,
       },
+      omit: { password: true },
     });
 
     // ✅ SEND WELCOME EMAIL TO NEW EMPLOYEE (via queue)
@@ -81,7 +86,7 @@ export class EmployeesService {
         data: {
           email: employee.email,
           name: employee.name,
-          password: DEFAULT_PASSWORD,
+          password: temporaryPassword,
           loginUrl: `${process.env.ADMIN_URL || 'http://localhost:3001'}/login`,
           department: createDto.departmentId || undefined,
           designation: createDto.designationId || undefined,
@@ -245,6 +250,7 @@ export class EmployeesService {
         ...updateDto,
         joinDate: updateDto.joinDate ? new Date(updateDto.joinDate) : undefined,
       },
+      omit: { password: true },
     });
   }
 
@@ -286,6 +292,7 @@ export class EmployeesService {
         image: result.url,
         imageKitId: result.path,
       },
+      omit: { password: true },
     });
   }
 
@@ -309,6 +316,7 @@ export class EmployeesService {
     return this.prisma.employee.update({
       where: { id },
       data: { image: null, imageKitId: null },
+      omit: { password: true },
     });
   }
 
@@ -340,6 +348,7 @@ export class EmployeesService {
         password: hashedPassword,
         mustChangePassword: false,
       },
+      omit: { password: true },
     });
   }
 
@@ -350,7 +359,8 @@ export class EmployeesService {
       throw new NotFoundException('Employee not found');
     }
 
-    const hashedPassword = await bcrypt.hash(DEFAULT_PASSWORD, 10);
+    const temporaryPassword = this.generateTemporaryPassword();
+    const hashedPassword = await bcrypt.hash(temporaryPassword, 10);
 
     const updated = await this.prisma.employee.update({
       where: { id },
@@ -358,6 +368,7 @@ export class EmployeesService {
         password: hashedPassword,
         mustChangePassword: true,
       },
+      omit: { password: true },
     });
 
     // ✅ SEND PASSWORD RESET EMAIL TO EMPLOYEE (via queue)
@@ -367,7 +378,7 @@ export class EmployeesService {
         data: {
           email: employee.email,
           name: employee.name,
-          password: DEFAULT_PASSWORD,
+          password: temporaryPassword,
           loginUrl: `${process.env.ADMIN_URL || 'http://localhost:3001'}/login`,
           department: employee.departmentId || undefined,
           designation: employee.designationId || undefined,

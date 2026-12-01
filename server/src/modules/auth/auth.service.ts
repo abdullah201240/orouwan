@@ -346,8 +346,11 @@ export class AuthService {
     return employee;
   }
 
-  async isTokenBlacklisted(jti: string): Promise<boolean> {
-    return this.redis.exists(this.getBlacklistKey(jti));
+  async isTokenBlacklisted(
+    jti: string,
+    type: 'access' | 'refresh' = 'access',
+  ): Promise<boolean> {
+    return this.redis.exists(`${this.getBlacklistKey(jti)}:${type}`);
   }
 
   private generateAccessToken(sub: string, email: string, jti: string): string {
