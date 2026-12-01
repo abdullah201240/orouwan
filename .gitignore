@@ -40,3 +40,7 @@ server/generated/prisma/
 
 # Misc
 **/.tsbuildinfo
+
+# Database dumps / backups (do NOT ignore prisma migration .sql files)
+/*.sql
+*backup*.sql

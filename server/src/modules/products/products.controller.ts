@@ -488,6 +488,7 @@ export class ProductsController {
         file.filename,
         {
           folder: 'products',
+          ...(file.mimetype ? { mimeType: file.mimetype } : {}),
         },
       );
 
@@ -517,6 +518,9 @@ export class ProductsController {
       const decodedPath = decodeURIComponent(filePath);
       await this.storageService.deleteFile(decodedPath);
     } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
       // Silently ignore deletion errors (file may already be deleted)
     }
   }

@@ -208,20 +208,22 @@ async function bootstrap() {
 
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('Cloth API')
-    .setDescription('Enterprise Clothing Management API Documentation')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .addTag('auth', 'Authentication endpoints')
-    .addTag('employees', 'Employee management')
-    .addTag('departments', 'Department management')
-    .addTag('designations', 'Designation management')
-    .addTag('health', 'Health check')
-    .build();
+  if (process.env.NODE_ENV !== 'production') {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('Cloth API')
+      .setDescription('Enterprise Clothing Management API Documentation')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .addTag('auth', 'Authentication endpoints')
+      .addTag('employees', 'Employee management')
+      .addTag('departments', 'Department management')
+      .addTag('designations', 'Designation management')
+      .addTag('health', 'Health check')
+      .build();
 
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('/api/docs', app, document);
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('/api/docs', app, document);
+  }
 
   app.useStaticAssets({
     root: join(process.cwd(), 'uploads'),
@@ -235,7 +237,9 @@ async function bootstrap() {
   await app.listen(port, host);
 
   logger.log(`Server running on http://${host}:${port}`);
-  logger.log(`API Docs: http://${host}:${port}/api/docs`);
+  if (process.env.NODE_ENV !== 'production') {
+    logger.log(`API Docs: http://${host}:${port}/api/docs`);
+  }
 
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
   signals.forEach((signal) => {

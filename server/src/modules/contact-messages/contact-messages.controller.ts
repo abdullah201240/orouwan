@@ -39,6 +39,7 @@ export class ContactMessagesController {
 
   @Post()
   @Public()
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @ApiOperation({ summary: 'Submit a new contact message' })
   @ApiResponse({ status: 201, description: 'Message submitted successfully' })
   async create(

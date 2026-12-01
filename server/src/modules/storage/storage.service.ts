@@ -1,11 +1,29 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { mkdir, writeFile, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { join } from 'path';
+import { join, resolve, sep } from 'path';
 import ImageKit from 'imagekit';
 import { ConfigService } from '@nestjs/config';
 import { EnvironmentConfig } from '../../config/env.config';
+
+const ALLOWED_IMAGE_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'avif',
+  'gif',
+]);
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/avif',
+  'image/gif',
+]);
 
 export interface UploadResult {
   url: string;
@@ -48,26 +66,152 @@ export class StorageService {
     fileName: string,
     options?: {
       folder?: string;
+      mimeType?: string;
     },
   ): Promise<UploadResult> {
+    const ext = this.validateUpload(file, fileName, options?.mimeType);
     const folder = options?.folder || 'uploads';
 
     // Use ImageKit if configured
     if (this.imagekit) {
-      return this.uploadToImageKit(file, fileName, folder);
+      return this.uploadToImageKit(file, ext, folder);
     }
 
     // Fallback to local storage
-    return this.uploadToLocal(file, fileName, folder);
+    return this.uploadToLocal(file, ext, folder);
+  }
+
+  private validateUpload(
+    file: Buffer,
+    fileName: string,
+    mimeType?: string,
+  ): string {
+    if (!fileName || fileName.includes('\0')) {
+      throw new BadRequestException('Invalid file name');
+    }
+
+    const parts = fileName.split('.');
+    if (parts.length < 2) {
+      throw new BadRequestException('Invalid file name: missing extension');
+    }
+
+    const ext = parts.pop()!.toLowerCase();
+    if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
+      throw new BadRequestException(
+        `Unsupported file extension: .${ext}. Allowed extensions: jpg, jpeg, png, webp, avif, gif`,
+      );
+    }
+
+    if (mimeType) {
+      const normalizedMime = mimeType.toLowerCase().split(';')[0].trim();
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(normalizedMime)) {
+        throw new BadRequestException(
+          `Unsupported file MIME type: ${normalizedMime}`,
+        );
+      }
+    }
+
+    if (!Buffer.isBuffer(file) || file.length < 4) {
+      throw new BadRequestException('Invalid or empty file buffer');
+    }
+
+    if (!this.hasValidImageMagicBytes(file)) {
+      throw new BadRequestException(
+        'Invalid image file content: file signature does not match an allowed image format',
+      );
+    }
+
+    return ext;
+  }
+
+  private hasValidImageMagicBytes(buffer: Buffer): boolean {
+    // JPEG: FF D8 FF
+    if (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    ) {
+      return true;
+    }
+
+    // PNG: 89 50 4E 47
+    if (
+      buffer.length >= 4 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    ) {
+      return true;
+    }
+
+    // GIF: 47 49 46 38 ("GIF8")
+    if (
+      buffer.length >= 4 &&
+      buffer[0] === 0x47 &&
+      buffer[1] === 0x49 &&
+      buffer[2] === 0x46 &&
+      buffer[3] === 0x38
+    ) {
+      return true;
+    }
+
+    // WebP: RIFF....WEBP
+    if (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return true;
+    }
+
+    // AVIF: ....ftyp (ISO Base Media File Format box)
+    if (
+      buffer.length >= 12 &&
+      buffer.subarray(4, 8).toString('ascii') === 'ftyp'
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private resolveContainedPath(relativePath: string): string {
+    if (!relativePath || relativePath.includes('\0')) {
+      throw new BadRequestException('Invalid file path');
+    }
+
+    const normalized = relativePath.replace(/\\/g, '/');
+    const segments = normalized.split('/');
+    if (
+      normalized.includes('..') ||
+      segments.includes('..') ||
+      normalized.startsWith('/')
+    ) {
+      throw new BadRequestException(
+        'Invalid file path: path traversal is not allowed',
+      );
+    }
+
+    const resolvedUploadDir = resolve(this.uploadDir);
+    const resolvedTarget = resolve(resolvedUploadDir, normalized);
+
+    if (!resolvedTarget.startsWith(resolvedUploadDir + sep)) {
+      throw new BadRequestException(
+        'Invalid file path: outside upload directory',
+      );
+    }
+
+    return resolvedTarget;
   }
 
   private async uploadToImageKit(
     file: Buffer,
-    fileName: string,
+    ext: string,
     folder: string,
   ): Promise<UploadResult> {
     try {
-      const ext = fileName.split('.').pop();
       const uniqueName = `${uuidv4()}.${ext}`;
 
       const result = await this.imagekit!.upload({
@@ -89,22 +233,21 @@ export class StorageService {
         `ImageKit upload failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
       // Fallback to local storage if ImageKit fails
-      return this.uploadToLocal(file, fileName, folder);
+      return this.uploadToLocal(file, ext, folder);
     }
   }
 
   private async uploadToLocal(
     file: Buffer,
-    fileName: string,
+    ext: string,
     folder: string,
   ): Promise<UploadResult> {
-    const dir = join(this.uploadDir, folder);
+    const dir = this.resolveContainedPath(folder);
 
     await mkdir(dir, { recursive: true });
 
-    const ext = fileName.split('.').pop();
     const uniqueName = `${uuidv4()}.${ext}`;
-    const filePath = join(dir, uniqueName);
+    const filePath = this.resolveContainedPath(join(folder, uniqueName));
 
     await writeFile(filePath, file);
 
@@ -120,6 +263,12 @@ export class StorageService {
   }
 
   async deleteFile(filePath: string): Promise<void> {
+    if (!filePath || filePath.includes('\0') || filePath.includes('..')) {
+      throw new BadRequestException(
+        'Invalid file path: path traversal is not allowed',
+      );
+    }
+
     // If filePath looks like an ImageKit fileId (UUID format), delete from ImageKit
     if (this.imagekit && this.isImageKitFileId(filePath)) {
       try {
@@ -133,8 +282,8 @@ export class StorageService {
       return;
     }
 
-    // Fallback to local file deletion
-    const fullPath = join(this.uploadDir, filePath);
+    // Fallback to local file deletion with strict containment check
+    const fullPath = this.resolveContainedPath(filePath);
 
     if (existsSync(fullPath)) {
       await unlink(fullPath);

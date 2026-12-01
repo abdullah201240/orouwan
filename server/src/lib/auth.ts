@@ -72,12 +72,27 @@ async function sendEmailViaBrevo(
   }
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const authSecret = process.env.BETTER_AUTH_SECRET;
+if (process.env.NODE_ENV === 'production' && !authSecret) {
+  throw new Error(
+    'BETTER_AUTH_SECRET environment variable must be set in production',
+  );
+}
+
 export const auth = betterAuth({
   database: prismaAdapter(prisma, {
     provider: 'postgresql',
   }),
-  secret:
-    process.env.BETTER_AUTH_SECRET || 'fallback-secret-for-development-only',
+  secret: authSecret || 'fallback-secret-for-development-only',
   baseURL: process.env.BETTER_AUTH_URL || 'http://localhost:8000',
   trustedOrigins: process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(',')
@@ -153,7 +168,7 @@ export const auth = betterAuth({
                   <td style="padding: 40px;">
                     <h1 style="color: #1a1a1a; margin: 0 0 15px 0; font-size: 24px; font-weight: 700; font-family: Georgia, serif; text-align: center;">Welcome to Orouwan! 🎉</h1>
                     <p style="color: #555; font-size: 14px; line-height: 1.6; margin-bottom: 25px;">
-                      Hi ${user.name},<br><br>
+                      Hi ${escapeHtml(user.name || '')},<br><br>
                       We're thrilled to welcome you to Orouwan. Your account has been successfully created. You can now track your orders, manage your profile, and checkout faster.
                     </p>
                     <table cellpadding="0" cellspacing="0" style="margin: 30px auto;">

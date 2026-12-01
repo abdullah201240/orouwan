@@ -7,6 +7,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsNotEmpty } from 'class-validator';
 import { FirstOrderCouponService } from './first-order-coupon.service';
 import { Public } from '../../common/decorators/public.decorator';
@@ -26,6 +27,7 @@ export class FirstOrderCouponController {
 
   @Post('send')
   @Public()
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Send first-order coupon to email' })
   @ApiResponse({ status: 200, description: 'Coupon sent successfully' })

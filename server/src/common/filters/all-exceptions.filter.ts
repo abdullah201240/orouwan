@@ -19,6 +19,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
+    let logMessage = message;
     let errors: string[] | undefined;
 
     if (exception instanceof HttpException) {
@@ -36,12 +37,16 @@ export class AllExceptionsFilter implements ExceptionFilter {
       } else if (typeof exceptionResponse === 'string') {
         message = exceptionResponse;
       }
+      logMessage = message;
     } else if (exception instanceof Error) {
-      message = exception.message;
+      logMessage = exception.message;
+      if (process.env.NODE_ENV !== 'production') {
+        message = exception.message;
+      }
     }
 
     this.logger.error(
-      `${status} - ${message}`,
+      `${status} - ${logMessage}`,
       exception instanceof Error ? exception.stack : '',
     );
 
