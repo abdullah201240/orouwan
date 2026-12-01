@@ -77,11 +77,6 @@ export const metadata: Metadata = {
     site: '@orouwan',
   },
 
-  // Canonical
-  alternates: {
-    canonical: SITE_URL,
-  },
-
   // Robots
   robots: {
     index: true,
@@ -125,13 +120,10 @@ export const metadata: Metadata = {
   publisher: 'Orouwan',
 };
 
-// Prevents iOS Safari from auto-zooming when tapping input fields
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   minimumScale: 1,
-  maximumScale: 1,
-  userScalable: false,
 };
 
 import LiveChat from "@/components/common/LiveChat";

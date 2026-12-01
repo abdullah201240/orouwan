@@ -83,7 +83,6 @@ export default function ProductSizeSelector({
                   ? `${size} - Only ${stock} left`
                   : `Select size ${size}`
               }
-              aria-pressed={selectedSize === size}
               className={clsx(
                 "relative min-w-16 px-4 py-3 flex flex-col items-center justify-center font-bold text-xs tracking-wide uppercase transition-all duration-150 select-none",
                 isOutOfStock

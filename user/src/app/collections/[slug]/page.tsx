@@ -10,7 +10,7 @@ import type { Category, Discount } from "@/types";
 import { generateCollectionMetadata } from "@/lib/seo-metadata";
 import { generateItemListSchema, generateBreadcrumbSchema } from "@/lib/seo-schema";
 import CollectionViewTracker from "@/components/seo/CollectionViewTracker";
-import { cache } from "react";
+import { cache, Suspense } from "react";
 
 // ISR: Revalidate every 5 minutes (backend Redis also caches 5 min)
 export const revalidate = 300;
@@ -246,15 +246,17 @@ export default async function CollectionPage({
 
         {/* ── Grid (client component for filtering/sorting/pagination) ── */}
         <div className="w-full">
-          <CollectionsGrid
-            products={cardData}
-            collectionSlug={slug}
-            categories={allCategories}
-            discounts={activeDiscounts}
-            filterColors={filterColors}
-            filterSizes={filterSizes}
-            filterFabrics={filterFabrics}
-          />
+          <Suspense fallback={null}>
+            <CollectionsGrid
+              products={cardData}
+              collectionSlug={slug}
+              categories={allCategories}
+              discounts={activeDiscounts}
+              filterColors={filterColors}
+              filterSizes={filterSizes}
+              filterFabrics={filterFabrics}
+            />
+          </Suspense>
           
           {/* Load More button with cursor pagination */}
           <LoadMoreProducts
@@ -316,7 +318,7 @@ export default async function CollectionPage({
                   };
                 }),
               })
-            ),
+            ).replace(/</g, '\\u003c'),
           }}
         />
       )}
@@ -330,7 +332,7 @@ export default async function CollectionPage({
               { name: 'Home', url: process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001' },
               { name: category?.name || 'All Collections', url: `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'}/collections/${slug}` },
             ])
-          ),
+          ).replace(/</g, '\\u003c'),
         }}
       />
     </>

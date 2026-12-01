@@ -9,8 +9,8 @@ export async function POST(request: NextRequest) {
     const { path, tag, secret } = body;
 
 
-    // Verify secret to prevent unauthorized revalidation
-    if (secret !== process.env.REVALIDATION_SECRET) {
+    // Verify secret to prevent unauthorized revalidation (fail closed if unset)
+    if (!process.env.REVALIDATION_SECRET || secret !== process.env.REVALIDATION_SECRET) {
       return NextResponse.json(
         { message: 'Invalid secret' },
         { status: 401 }

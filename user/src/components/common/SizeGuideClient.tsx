@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import DOMPurify from "isomorphic-dompurify";
 import { getSizeCharts, SizeChart } from "@/services/sizes.service";
 
 export default function SizeGuideClient({ initialData = [] }: { initialData?: SizeChart[] }) {
@@ -140,7 +141,7 @@ export default function SizeGuideClient({ initialData = [] }: { initialData?: Si
                   <h2 className="text-lg font-bold mb-4">About This Size Chart</h2>
                   <div 
                     className="text-sm text-gray-700 prose prose-sm max-w-none"
-                    dangerouslySetInnerHTML={{ __html: currentChart.description }}
+                    dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(currentChart.description) }}
                   />
                 </section>
               )}

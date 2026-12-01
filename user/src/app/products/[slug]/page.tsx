@@ -499,7 +499,7 @@ export default async function ProductPage({
                 returnShippingFeesAmount: { value: shippingSettings?.dhakaRate || 0, currency: 'BDT' },
               },
             })
-          ),
+          ).replace(/</g, '\\u003c'),
         }}
       />
 
@@ -552,7 +552,7 @@ export default async function ProductPage({
                   })) || []
                 ),
               })
-            ),
+            ).replace(/</g, '\\u003c'),
           }}
         />
       )}
@@ -569,7 +569,7 @@ export default async function ProductPage({
               { name: product.collection || 'Collections', url: `${SITE_URL}/collections/${apiProductData.category?.slug || 'all'}` },
               { name: product.name, url: `${SITE_URL}/products/${product.slug}` },
             ])
-          ),
+          ).replace(/</g, '\\u003c'),
         }}
       />
     </>

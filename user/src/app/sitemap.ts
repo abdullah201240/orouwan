@@ -104,7 +104,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   // Fetch products with pagination and include all variant slugs
-  let productPages: MetadataRoute.Sitemap = [];
+  const productPages: MetadataRoute.Sitemap = [];
   try {
     const PRODUCTS_PER_PAGE = 100;
     const MAX_PAGES = 10; // Support up to 1000 products

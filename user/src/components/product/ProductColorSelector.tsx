@@ -51,7 +51,6 @@ export default function ProductColorSelector({
                 aria-checked={isActive}
                 title={v.colorName}
                 aria-label={v.colorName || "Color option"}
-                aria-pressed={isActive}
                 onClick={() => onColorChange(v.slug)}
                 className={`relative w-11 h-11 rounded-none overflow-hidden transition-all duration-200 ${
                   isActive

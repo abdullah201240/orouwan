@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useCart } from "@/lib/cart-context";
 import { useRouter } from "next/navigation";
-import createDOMPurify from "dompurify";
+import DOMPurify from "isomorphic-dompurify";
 import { trackAddToCart } from "@/components/seo/DataLayer";
 import { getSizeChartByCategory, getSizeChartById, type SizeChart } from "@/services/sizes.service";
 import TieredDiscountProgress from "@/components/product/TieredDiscountProgress";
@@ -85,8 +85,7 @@ interface ProductInfoProps {
 import { cleanDescription } from "@/lib/clean-description";
 
 function buildSanitize() {
-  const DOMPurify = typeof window !== "undefined" ? createDOMPurify(window) : null;
-  return (html: string) => (DOMPurify ? DOMPurify.sanitize(html) : html);
+  return (html: string) => DOMPurify.sanitize(html);
 }
 
 // ─── Orchestrator ─────────────────────────────────────────────────────────────
