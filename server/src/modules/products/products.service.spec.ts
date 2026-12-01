@@ -81,6 +81,12 @@ describe('ProductsService', () => {
     revalidatePages: jest.fn().mockResolvedValue(undefined),
   };
 
+  const mockStorageService = {
+    uploadFile: jest.fn(),
+    deleteFile: jest.fn().mockResolvedValue(undefined),
+    formatImageUrl: jest.fn().mockImplementation((img, path) => img || path),
+  };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -89,13 +95,7 @@ describe('ProductsService', () => {
         { provide: RedisService, useValue: mockRedisService },
         {
           provide: StorageService,
-          useValue: {
-            uploadFile: jest.fn(),
-            deleteFile: jest.fn(),
-            formatImageUrl: jest
-              .fn()
-              .mockImplementation((img, path) => img || path),
-          },
+          useValue: mockStorageService,
         },
         {
           provide: UploadUtilityService,
@@ -496,6 +496,425 @@ describe('ProductsService', () => {
           }),
         }),
       );
+    });
+  });
+
+  // ─── VARIANT PRESERVATION & UPLOAD ROLLBACK Tests ───────────────────
+
+  describe('variant diff/upsert preservation & partial upload rollback', () => {
+    const createTxMock = (existingVariants: any[]) => ({
+      product: {
+        update: jest.fn().mockResolvedValue({
+          id: 1,
+          name: 'Updated Product',
+          slug: 'test-product',
+          category: { id: 1, slug: 't-shirts' },
+          fabric: null,
+          sizeChart: null,
+        }),
+        findUnique: jest.fn().mockResolvedValue({
+          id: 1,
+          name: 'Updated Product',
+          slug: 'test-product',
+          category: { id: 1, slug: 't-shirts' },
+          fabric: null,
+          sizeChart: null,
+          variants: [],
+        }),
+      },
+      color: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 10, name: 'Black', slug: 'black' },
+          { id: 20, name: 'White', slug: 'white' },
+          { id: 30, name: 'Navy', slug: 'navy' },
+        ]),
+      },
+      productVariant: {
+        findMany: jest.fn().mockResolvedValue(existingVariants),
+        update: jest.fn().mockResolvedValue({ id: 101 }),
+        create: jest.fn().mockResolvedValue({ id: 103 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      inventoryItem: {
+        update: jest.fn().mockResolvedValue({ id: 201 }),
+        create: jest.fn().mockResolvedValue({ id: 203 }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      productImage: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    });
+
+    it('update() preserves existing ProductVariant.id, InventoryItem.id, and imageKitId without calling productVariant.deleteMany({ where: { productId } })', async () => {
+      const existingVariants = [
+        {
+          id: 101,
+          productId: 1,
+          colorId: 10,
+          slug: 'test-product-black',
+          defaultImageIndex: 0,
+          inventory: [
+            {
+              id: 201,
+              variantId: 101,
+              size: 'M',
+              sku: 'TS-001-BK-M',
+              stock: 25,
+              buyingPrice: 500,
+              barcode: 'BC-201',
+            },
+            {
+              id: 202,
+              variantId: 101,
+              size: 'S',
+              sku: 'TS-001-BK-S',
+              stock: 5,
+              buyingPrice: 500,
+              barcode: 'BC-202',
+            },
+          ],
+          images: [
+            {
+              id: 301,
+              variantId: 101,
+              imageUrl: 'https://ik.imagekit.io/demo/black-1.jpg',
+              imageKitId: 'ik_file_black_1',
+              sortOrder: 0,
+            },
+          ],
+        },
+        {
+          id: 102,
+          productId: 1,
+          colorId: 20,
+          slug: 'test-product-white',
+          defaultImageIndex: 0,
+          inventory: [],
+          images: [],
+        },
+      ];
+
+      const tx = createTxMock(existingVariants);
+      mockPrismaService.$transaction.mockImplementationOnce((cb: any) =>
+        cb(tx),
+      );
+      mockPrismaService.product.findUnique.mockResolvedValue({
+        id: 1,
+        name: 'Test Product',
+        slug: 'test-product',
+        categoryId: 1,
+        category: { id: 1, slug: 't-shirts' },
+      });
+      mockPrismaService.product.count.mockResolvedValue(1);
+      mockPrismaService.color.findMany.mockResolvedValue([
+        { id: 10, name: 'Black', slug: 'black' },
+        { id: 30, name: 'Navy', slug: 'navy' },
+      ]);
+
+      await service.update(1, {
+        name: 'Updated Product',
+        variants: [
+          {
+            colorId: 10,
+            defaultImageIndex: 0,
+            images: ['https://ik.imagekit.io/demo/black-1.jpg'],
+            inventory: [
+              { size: 'M', sku: 'TS-001-BK-M', stock: 0 },
+              { size: 'L', sku: 'TS-001-BK-L', stock: 12 },
+            ],
+          },
+          {
+            colorId: 30,
+            defaultImageIndex: 0,
+            images: ['https://ik.imagekit.io/demo/navy-1.jpg'],
+            inventory: [{ size: 'M', sku: 'TS-001-NV-M', stock: 8 }],
+          },
+        ],
+      });
+
+      // Must run inside a transaction and NEVER wipe all variants by productId
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.productVariant.deleteMany).not.toHaveBeenCalledWith({
+        where: { productId: 1 },
+      });
+      // Only the removed variant (id: 102, colorId: 20) is deleted
+      expect(tx.productVariant.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: [102] } },
+      });
+
+      // Matched variant (id: 101) is updated in-place
+      expect(tx.productVariant.update).toHaveBeenCalledWith({
+        where: { id: 101 },
+        data: expect.objectContaining({
+          colorId: 10,
+          slug: 'test-product-black',
+        }),
+      });
+
+      // Existing size M (id: 201) is updated in-place preserving stock 25; removed size S (id: 202) deleted; new size L created
+      expect(tx.inventoryItem.update).toHaveBeenCalledWith({
+        where: { id: 201 },
+        data: expect.objectContaining({
+          sku: 'TS-001-BK-M',
+          stock: 25,
+          buyingPrice: 500,
+          barcode: 'BC-201',
+        }),
+      });
+      expect(tx.inventoryItem.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: [202] } },
+      });
+      expect(tx.inventoryItem.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          variantId: 101,
+          size: 'L',
+          sku: 'TS-001-BK-L',
+          stock: 12,
+        }),
+      });
+
+      // Kept image preserves its existing imageKitId
+      expect(tx.productImage.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            variantId: 101,
+            imageUrl: 'https://ik.imagekit.io/demo/black-1.jpg',
+            imageKitId: 'ik_file_black_1',
+            sortOrder: 0,
+          }),
+        ],
+      });
+
+      // New variant (colorId: 30) is created
+      expect(tx.productVariant.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          productId: 1,
+          colorId: 30,
+          slug: 'test-product-navy',
+        }),
+      });
+    });
+
+    it('updateWithImages() preserves ProductVariant.id, InventoryItem.id, and existing imageKitId on kept images', async () => {
+      const existingVariants = [
+        {
+          id: 101,
+          productId: 1,
+          colorId: 10,
+          slug: 'test-product-black',
+          defaultImageIndex: 0,
+          inventory: [
+            {
+              id: 201,
+              variantId: 101,
+              size: 'M',
+              sku: 'TS-001-BK-M',
+              stock: 30,
+              buyingPrice: 400,
+              barcode: 'BC-201',
+            },
+          ],
+          images: [
+            {
+              id: 301,
+              variantId: 101,
+              imageUrl: 'https://ik.imagekit.io/demo/black-kept.jpg',
+              imageKitId: 'ik_kept_id_1',
+              sortOrder: 0,
+            },
+          ],
+        },
+      ];
+
+      const tx = createTxMock(existingVariants);
+      mockPrismaService.$transaction.mockImplementationOnce((cb: any) =>
+        cb(tx),
+      );
+      mockPrismaService.product.findUnique.mockResolvedValue({
+        id: 1,
+        name: 'Test Product',
+        slug: 'test-product',
+        categoryId: 1,
+        variants: existingVariants,
+      });
+      mockStorageService.uploadFile.mockResolvedValueOnce({
+        url: 'https://ik.imagekit.io/demo/black-new.jpg',
+        path: 'ik_new_id_2',
+        filePath: '/products/test-product/black-new.jpg',
+      });
+
+      await service.updateWithImages(
+        1,
+        {
+          name: 'Updated Product',
+          variants: [
+            {
+              colorId: 10,
+              defaultImageIndex: 0,
+              images: ['https://ik.imagekit.io/demo/black-kept.jpg'],
+              inventory: [{ size: 'M', sku: 'TS-001-BK-M', stock: 0 }],
+            },
+          ],
+        },
+        [
+          {
+            buffer: Buffer.from('img'),
+            fileName: 'black-new.jpg',
+            colorId: '10',
+            sortOrder: 1,
+            isNew: true,
+          },
+        ],
+      );
+
+      // Must NOT wipe variants
+      expect(tx.productVariant.deleteMany).not.toHaveBeenCalled();
+
+      // Must update existing variant and inventory item in-place
+      expect(tx.productVariant.update).toHaveBeenCalledWith({
+        where: { id: 101 },
+        data: expect.objectContaining({
+          colorId: 10,
+          slug: 'test-product-black',
+        }),
+      });
+      expect(tx.inventoryItem.update).toHaveBeenCalledWith({
+        where: { id: 201 },
+        data: expect.objectContaining({
+          sku: 'TS-001-BK-M',
+          stock: 30,
+        }),
+      });
+
+      // Kept image MUST keep 'ik_kept_id_1' (NOT null), new image gets 'ik_new_id_2'
+      expect(tx.productImage.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            variantId: 101,
+            imageUrl: 'https://ik.imagekit.io/demo/black-kept.jpg',
+            imageKitId: 'ik_kept_id_1',
+            sortOrder: 0,
+          }),
+          expect.objectContaining({
+            variantId: 101,
+            imageUrl: 'https://ik.imagekit.io/demo/black-new.jpg',
+            imageKitId: 'ik_new_id_2',
+            sortOrder: 1,
+          }),
+        ],
+      });
+    });
+
+    it('updateWithImages() rolls back already-uploaded images on partial upload failure', async () => {
+      mockPrismaService.product.findUnique.mockResolvedValue({
+        id: 1,
+        name: 'Test Product',
+        slug: 'test-product',
+        categoryId: 1,
+        variants: [],
+      });
+
+      mockStorageService.uploadFile
+        .mockResolvedValueOnce({
+          url: 'https://ik.imagekit.io/demo/ok.jpg',
+          path: 'ik_uploaded_1',
+          filePath: '/products/test-product/ok.jpg',
+        })
+        .mockRejectedValueOnce(new Error('ImageKit upload failed'));
+
+      await expect(
+        service.updateWithImages(
+          1,
+          {
+            name: 'Updated Product',
+            variants: [
+              {
+                colorId: 10,
+                inventory: [{ size: 'M', sku: 'TS-001-BK-M', stock: 5 }],
+              },
+            ],
+          },
+          [
+            {
+              buffer: Buffer.from('img1'),
+              fileName: 'ok.jpg',
+              colorId: '10',
+              sortOrder: 0,
+              isNew: true,
+            },
+            {
+              buffer: Buffer.from('img2'),
+              fileName: 'fail.jpg',
+              colorId: '10',
+              sortOrder: 1,
+              isNew: true,
+            },
+          ],
+        ),
+      ).rejects.toThrow('ImageKit upload failed');
+
+      expect(mockStorageService.deleteFile).toHaveBeenCalledWith(
+        'ik_uploaded_1',
+      );
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('createWithImages() rolls back already-uploaded images on partial upload failure', async () => {
+      mockPrismaService.product.findUnique.mockResolvedValue(null);
+      mockPrismaService.category.findUnique.mockResolvedValue({
+        id: 1,
+        name: 'T-Shirts',
+        slug: 't-shirts',
+      });
+      mockPrismaService.color.findMany.mockResolvedValue([
+        { id: 10, name: 'Black', slug: 'black' },
+      ]);
+      mockPrismaService.product.count.mockResolvedValue(0);
+
+      mockStorageService.uploadFile
+        .mockResolvedValueOnce({
+          url: 'https://ik.imagekit.io/demo/ok.jpg',
+          path: 'ik_create_uploaded_1',
+          filePath: '/products/test-product/ok.jpg',
+        })
+        .mockRejectedValueOnce(new Error('ImageKit timeout'));
+
+      await expect(
+        service.createWithImages(
+          {
+            name: 'Test Product',
+            price: 100,
+            categoryId: 1,
+            variants: [
+              {
+                colorId: 10,
+                inventory: [{ size: 'M', stock: 5 }],
+              },
+            ],
+          },
+          [
+            {
+              buffer: Buffer.from('img1'),
+              fileName: 'ok.jpg',
+              colorId: '10',
+              sortOrder: 0,
+            },
+            {
+              buffer: Buffer.from('img2'),
+              fileName: 'fail.jpg',
+              colorId: '10',
+              sortOrder: 1,
+            },
+          ],
+        ),
+      ).rejects.toThrow('ImageKit timeout');
+
+      expect(mockStorageService.deleteFile).toHaveBeenCalledWith(
+        'ik_create_uploaded_1',
+      );
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
   });
 });

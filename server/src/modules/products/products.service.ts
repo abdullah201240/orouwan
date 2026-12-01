@@ -6,6 +6,7 @@ import {
   InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
+import { Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../config/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { CacheInvalidationService } from '../cache-invalidation/cache-invalidation.service';
@@ -14,6 +15,7 @@ import { UploadUtilityService } from './upload-utility.service';
 import {
   CreateProductDto,
   UpdateProductDto,
+  UpdateVariantDto,
   ProductQueryDto,
 } from './dto/product.dto';
 
@@ -737,35 +739,41 @@ export class ProductsService {
       sortOrder: number;
     }> = [];
 
-    try {
-      const uploadResults = await Promise.all(
-        files.map(async (file) => {
-          const result = await this.storage.uploadFile(
-            file.buffer,
-            file.fileName,
-            {
-              folder: `products/${slug}`,
-            },
-          );
-          return {
-            colorId: file.colorId,
-            url: result.url,
-            fileId: result.path, // ImageKit fileId or local path
-            filePath: result.filePath || result.path,
-            sortOrder: file.sortOrder,
-          };
-        }),
-      );
-      uploadedImages.push(...uploadResults);
-      this.logger.log(
-        `[ATOMIC] All ${uploadedImages.length} images uploaded successfully`,
-      );
-    } catch (uploadError) {
+    const settledUploads = await Promise.allSettled(
+      files.map(async (file) => {
+        const result = await this.storage.uploadFile(
+          file.buffer,
+          file.fileName,
+          {
+            folder: `products/${slug}`,
+          },
+        );
+        return {
+          colorId: file.colorId,
+          url: result.url,
+          fileId: result.path, // ImageKit fileId or local path
+          filePath: result.filePath || result.path,
+          sortOrder: file.sortOrder,
+        };
+      }),
+    );
+
+    const rejectedUploads: PromiseRejectedResult[] = [];
+    for (const settled of settledUploads) {
+      if (settled.status === 'fulfilled') {
+        uploadedImages.push(settled.value);
+      } else {
+        rejectedUploads.push(settled);
+      }
+    }
+
+    if (rejectedUploads.length > 0) {
+      const uploadError = rejectedUploads[0].reason;
       // Image upload failed → DB never touched → zero waste
       this.logger.error(
         `[ATOMIC] Image upload failed — product NOT created. Error: ${uploadError instanceof Error ? uploadError.message : 'Unknown'}`,
       );
-      // Rollback any partial uploads
+      // Rollback any fulfilled uploads
       if (uploadedImages.length > 0) {
         await Promise.allSettled(
           uploadedImages.map((img) => this.storage.deleteFile(img.fileId)),
@@ -776,6 +784,10 @@ export class ProductsService {
       }
       throw uploadError;
     }
+
+    this.logger.log(
+      `[ATOMIC] All ${uploadedImages.length} images uploaded successfully`,
+    );
 
     // ── STEP 3: Create product + variants + images in ONE DB transaction ─
     this.logger.log('[ATOMIC] Saving product to database (transaction)...');
@@ -957,34 +969,40 @@ export class ProductsService {
       this.logger.log(
         `[ATOMIC UPDATE] Uploading ${files.length} new images...`,
       );
-      try {
-        const uploadResults = await Promise.all(
-          files.map(async (file) => {
-            const result = await this.storage.uploadFile(
-              file.buffer,
-              file.fileName,
-              {
-                folder: `products/${slug}`,
-              },
-            );
-            return {
-              colorId: file.colorId,
-              url: result.url,
-              fileId: result.path,
-              filePath: result.filePath || result.path,
-              sortOrder: file.sortOrder,
-            };
-          }),
-        );
-        uploadedImages.push(...uploadResults);
-        this.logger.log(
-          `[ATOMIC UPDATE] All ${uploadedImages.length} new images uploaded successfully`,
-        );
-      } catch (uploadError) {
+      const settledUploads = await Promise.allSettled(
+        files.map(async (file) => {
+          const result = await this.storage.uploadFile(
+            file.buffer,
+            file.fileName,
+            {
+              folder: `products/${slug}`,
+            },
+          );
+          return {
+            colorId: file.colorId,
+            url: result.url,
+            fileId: result.path,
+            filePath: result.filePath || result.path,
+            sortOrder: file.sortOrder,
+          };
+        }),
+      );
+
+      const rejectedUploads: PromiseRejectedResult[] = [];
+      for (const settled of settledUploads) {
+        if (settled.status === 'fulfilled') {
+          uploadedImages.push(settled.value);
+        } else {
+          rejectedUploads.push(settled);
+        }
+      }
+
+      if (rejectedUploads.length > 0) {
+        const uploadError = rejectedUploads[0].reason;
         this.logger.error(
           `[ATOMIC UPDATE] Image upload failed — product NOT updated. Error: ${uploadError instanceof Error ? uploadError.message : 'Unknown'}`,
         );
-        // Rollback partial uploads
+        // Rollback any fulfilled uploads
         if (uploadedImages.length > 0) {
           await Promise.allSettled(
             uploadedImages.map((img) => this.storage.deleteFile(img.fileId)),
@@ -992,6 +1010,10 @@ export class ProductsService {
         }
         throw uploadError;
       }
+
+      this.logger.log(
+        `[ATOMIC UPDATE] All ${uploadedImages.length} new images uploaded successfully`,
+      );
     }
 
     // ── STEP 2: Update product + variants + images in ONE transaction ──
@@ -1009,46 +1031,6 @@ export class ProductsService {
           }
           newImagesByColorId.get(colorId)!.push(img);
         }
-
-        // Group existing images by colorId from the payload
-        const existingImagesByColorId = new Map<number, string[]>();
-        for (const variant of variants) {
-          if (variant.images && variant.images.length > 0) {
-            existingImagesByColorId.set(variant.colorId!, variant.images);
-          }
-        }
-
-        // Fetch all existing variants and their inventory for this product before deleting to preserve stock levels
-        const existingVariants = await tx.productVariant.findMany({
-          where: { productId },
-          include: { inventory: true },
-        });
-
-        const stockMap = new Map<
-          string,
-          { stock: number; buyingPrice: number | null; barcode: string | null }
-        >();
-        const stockByColorAndSize = new Map<
-          string,
-          { stock: number; buyingPrice: number | null; barcode: string | null }
-        >();
-
-        for (const variant of existingVariants) {
-          for (const inv of variant.inventory) {
-            const info = {
-              stock: inv.stock,
-              buyingPrice: inv.buyingPrice ? Number(inv.buyingPrice) : null,
-              barcode: inv.barcode,
-            };
-            if (inv.sku) stockMap.set(inv.sku, info);
-            stockByColorAndSize.set(`${variant.colorId}-${inv.size}`, info);
-          }
-        }
-
-        // Delete existing variants (cascade deletes images and inventory)
-        await tx.productVariant.deleteMany({
-          where: { productId },
-        });
 
         // Update product basic info
         const updatedProduct = await tx.product.update({
@@ -1069,123 +1051,14 @@ export class ProductsService {
           },
         });
 
-        // Recreate variants with new/updated data
-        const colorIds = variants
-          .map((v) => v.colorId)
-          .filter((id): id is number => !!id);
-        const colors = await this.prisma.color.findMany({
-          where: { id: { in: colorIds } },
-          select: { id: true, name: true, slug: true },
+        // Diff & upsert variants, inventory, and images in-place to preserve
+        // ProductVariant.id (CartItem FK), InventoryItem.id (StockMovement FK), and imageKitId
+        await this.syncVariantsInTransaction(tx, {
+          productId,
+          productSlug: slug,
+          variants,
+          newImagesByColorId,
         });
-
-        await tx.productVariant.createMany({
-          data: variants.map((variant) => {
-            const color = colors.find((c) => c.id === variant.colorId);
-            if (!color) {
-              throw new NotFoundException(
-                `Color not found: ${variant.colorId}`,
-              );
-            }
-
-            const variantSlug = variant.slug || `${slug}-${color.slug}`;
-
-            return {
-              productId,
-              colorId: variant.colorId!,
-              slug: variantSlug,
-              defaultImageIndex: variant.defaultImageIndex || 0,
-            };
-          }),
-        });
-
-        // Create images and inventory for each variant
-        for (const variant of variants) {
-          const color = colors.find((c) => c.id === variant.colorId)!;
-          const variantDb = await tx.productVariant.findFirst({
-            where: { productId, colorId: variant.colorId! },
-          });
-
-          if (!variantDb) continue;
-
-          const variantNewImages =
-            newImagesByColorId.get(variant.colorId!) || [];
-          const variantExistingImages =
-            existingImagesByColorId.get(variant.colorId!) || [];
-
-          // Collect ALL images for this variant (existing + new)
-          const allVariantImages: Array<{
-            url: string;
-            imageKitId?: string;
-            sortOrder: number;
-          }> = [];
-
-          // Add existing images first (they already exist in ImageKit)
-          variantExistingImages.forEach((url, idx) => {
-            allVariantImages.push({
-              url,
-              sortOrder: idx,
-            });
-          });
-
-          // Add new images
-          variantNewImages.forEach((img, idx) => {
-            allVariantImages.push({
-              url: img.url,
-              imageKitId: img.fileId,
-              sortOrder: variantExistingImages.length + idx,
-            });
-          });
-
-          // Create image records for all images
-          if (allVariantImages.length > 0) {
-            await tx.productImage.createMany({
-              data: allVariantImages.map((img) => ({
-                variantId: variantDb.id,
-                imageUrl: img.url,
-                imageKitId: img.imageKitId || null, // null for existing images
-                sortOrder: img.sortOrder,
-              })),
-            });
-          }
-
-          // Create inventory records
-          if (variant.inventory && variant.inventory.length > 0) {
-            await tx.inventoryItem.createMany({
-              data: variant.inventory.map((inv) => {
-                const key = `${variant.colorId}-${inv.size}`;
-                let preservedStock = inv.stock || 0;
-                let preservedBuyingPrice = inv.buyingPrice || null;
-                let preservedBarcode = inv.barcode || null;
-
-                const matchedBySku = inv.sku ? stockMap.get(inv.sku) : null;
-                const matchedByColorSize = stockByColorAndSize.get(key);
-
-                if (matchedBySku) {
-                  preservedStock = matchedBySku.stock;
-                  if (preservedBuyingPrice === null)
-                    preservedBuyingPrice = matchedBySku.buyingPrice;
-                  if (preservedBarcode === null)
-                    preservedBarcode = matchedBySku.barcode;
-                } else if (matchedByColorSize) {
-                  preservedStock = matchedByColorSize.stock;
-                  if (preservedBuyingPrice === null)
-                    preservedBuyingPrice = matchedByColorSize.buyingPrice;
-                  if (preservedBarcode === null)
-                    preservedBarcode = matchedByColorSize.barcode;
-                }
-
-                return {
-                  variantId: variantDb.id,
-                  size: inv.size!,
-                  sku: inv.sku!,
-                  stock: preservedStock,
-                  buyingPrice: preservedBuyingPrice,
-                  barcode: preservedBarcode,
-                };
-              }),
-            });
-          }
-        }
 
         return updatedProduct;
       });
@@ -1752,139 +1625,369 @@ export class ProductsService {
           : productData.subcategory,
     };
 
-    if (variants) {
-      // FIXED: Batch fetch all colors at once instead of N+1 queries
-      const colorIds = variants
-        .map((v) => v.colorId)
-        .filter((id): id is number => !!id);
-      const colors = await this.prisma.color.findMany({
-        where: { id: { in: colorIds } },
-        select: { id: true, name: true, slug: true },
-      });
+    const productInclude = {
+      category: true,
+      fabric: true,
+      sizeChart: true,
+      variants: {
+        include: {
+          color: true,
+          images: { orderBy: { sortOrder: 'asc' as const } },
+          inventory: true,
+        },
+      },
+    };
 
+    let product;
+    if (variants) {
       const productCount = await this.prisma.product.count({
         where: { categoryId: existingProduct.categoryId },
       });
+      const categoryCode = this.getCategoryCode(existingProduct.category.slug);
+      const productSlug = productData.slug || existingProduct.slug;
 
-      // Fetch all existing variants and their inventory for this product before updating to preserve stock levels
-      const existingVariants = await this.prisma.productVariant.findMany({
-        where: { productId: id },
-        include: { inventory: true },
+      product = await this.prisma.$transaction(async (tx) => {
+        await tx.product.update({
+          where: { id },
+          data: updateData,
+        });
+
+        await this.syncVariantsInTransaction(tx, {
+          productId: id,
+          productSlug,
+          variants,
+          generateFallbackSku: (colorSlug, size) =>
+            this.generateSKU(
+              categoryCode,
+              productCount,
+              this.getColorCode(colorSlug),
+              size,
+            ),
+        });
+
+        return tx.product.findUnique({
+          where: { id },
+          include: productInclude,
+        });
       });
-
-      const stockMap = new Map<
-        string,
-        { stock: number; buyingPrice: number | null; barcode: string | null }
-      >();
-      const stockByColorAndSize = new Map<
-        string,
-        { stock: number; buyingPrice: number | null; barcode: string | null }
-      >();
-
-      for (const variant of existingVariants) {
-        for (const inv of variant.inventory) {
-          const info = {
-            stock: inv.stock,
-            buyingPrice: inv.buyingPrice ? Number(inv.buyingPrice) : null,
-            barcode: inv.barcode,
-          };
-          if (inv.sku) stockMap.set(inv.sku, info);
-          stockByColorAndSize.set(`${variant.colorId}-${inv.size}`, info);
-        }
-      }
-
-      updateData.variants = {
-        deleteMany: {},
-        create: variants.map((variant) => {
-          const color = colors.find((c) => c.id === variant.colorId);
-          if (!color) {
-            throw new NotFoundException(`Color not found: ${variant.colorId}`);
-          }
-
-          const variantSlug =
-            variant.slug || `${existingProduct.slug}-${color.slug}`;
-          const categoryCode = this.getCategoryCode(
-            existingProduct.category.slug,
-          );
-          const colorCode = this.getColorCode(color.slug);
-
-          return {
-            colorId: variant.colorId,
-            slug: variantSlug,
-            defaultImageIndex: variant.defaultImageIndex || 0,
-            images: {
-              create: (variant.images || []).map((imageUrl, index) => ({
-                imageUrl,
-                sortOrder: index,
-              })),
-            },
-            inventory: {
-              create: (variant.inventory || []).map((inv) => {
-                const key = `${variant.colorId}-${inv.size}`;
-                let preservedStock = inv.stock || 0;
-                let preservedBuyingPrice = inv.buyingPrice || null;
-                let preservedBarcode = inv.barcode || null;
-
-                const matchedBySku = inv.sku ? stockMap.get(inv.sku) : null;
-                const matchedByColorSize = stockByColorAndSize.get(key);
-
-                if (matchedBySku) {
-                  preservedStock = matchedBySku.stock;
-                  if (preservedBuyingPrice === null)
-                    preservedBuyingPrice = matchedBySku.buyingPrice;
-                  if (preservedBarcode === null)
-                    preservedBarcode = matchedBySku.barcode;
-                } else if (matchedByColorSize) {
-                  preservedStock = matchedByColorSize.stock;
-                  if (preservedBuyingPrice === null)
-                    preservedBuyingPrice = matchedByColorSize.buyingPrice;
-                  if (preservedBarcode === null)
-                    preservedBarcode = matchedByColorSize.barcode;
-                }
-
-                return {
-                  size: inv.size!,
-                  sku:
-                    inv.sku ||
-                    this.generateSKU(
-                      categoryCode,
-                      productCount,
-                      colorCode,
-                      inv.size!,
-                    ),
-                  barcode: preservedBarcode,
-                  stock: preservedStock,
-                  buyingPrice: preservedBuyingPrice,
-                };
-              }),
-            },
-          };
-        }),
-      };
+    } else {
+      product = await this.prisma.product.update({
+        where: { id },
+        data: updateData,
+        include: productInclude,
+      });
     }
-
-    const product = await this.prisma.product.update({
-      where: { id },
-      data: updateData,
-      include: {
-        category: true,
-        fabric: true,
-        sizeChart: true,
-        variants: {
-          include: {
-            color: true,
-            images: { orderBy: { sortOrder: 'asc' } },
-            inventory: true,
-          },
-        },
-      },
-    });
 
     // Fast cache invalidation
     await this.invalidateCache();
     await this.redis.del(`${this.CACHE_KEY}${id}`);
 
     return product;
+  }
+
+  /**
+   * Diff and upsert variants, inventory items, and images inside an active
+   * Prisma transaction. Preserves existing ProductVariant.id (CartItem FK),
+   * InventoryItem.id (StockMovement FK), and ProductImage.imageKitId.
+   */
+  private async syncVariantsInTransaction(
+    tx: Prisma.TransactionClient,
+    options: {
+      productId: number;
+      productSlug: string;
+      variants: UpdateVariantDto[];
+      newImagesByColorId?: Map<
+        number,
+        Array<{
+          colorId: string;
+          url: string;
+          fileId: string;
+          filePath: string;
+          sortOrder: number;
+        }>
+      >;
+      generateFallbackSku?: (colorSlug: string, size: string) => string;
+    },
+  ) {
+    const {
+      productId,
+      productSlug,
+      variants,
+      newImagesByColorId,
+      generateFallbackSku,
+    } = options;
+
+    // Fetch existing variants, inventory, and images inside the transaction
+    const existingVariants = await tx.productVariant.findMany({
+      where: { productId },
+      include: { inventory: true, images: true },
+    });
+
+    const colorIds = variants
+      .map((v) => v.colorId)
+      .filter((colorId): colorId is number => !!colorId);
+    const colors = await tx.color.findMany({
+      where: { id: { in: colorIds } },
+      select: { id: true, name: true, slug: true },
+    });
+
+    const existingById = new Map(existingVariants.map((ev) => [ev.id, ev]));
+    const existingByColorId = new Map(
+      existingVariants.map((ev) => [ev.colorId, ev]),
+    );
+
+    const stockMap = new Map<
+      string,
+      { stock: number; buyingPrice: number | null; barcode: string | null }
+    >();
+    const stockByColorAndSize = new Map<
+      string,
+      { stock: number; buyingPrice: number | null; barcode: string | null }
+    >();
+    const existingImageKitIdByUrl = new Map<string, string | null>();
+
+    for (const ev of existingVariants) {
+      for (const inv of ev.inventory) {
+        const info = {
+          stock: inv.stock,
+          buyingPrice: inv.buyingPrice ? Number(inv.buyingPrice) : null,
+          barcode: inv.barcode,
+        };
+        if (inv.sku) stockMap.set(inv.sku, info);
+        stockByColorAndSize.set(`${ev.colorId}-${inv.size}`, info);
+      }
+      for (const img of ev.images || []) {
+        if (img.imageUrl && img.imageKitId) {
+          existingImageKitIdByUrl.set(img.imageUrl, img.imageKitId);
+        }
+      }
+    }
+
+    const keptVariantIds = new Set<number>();
+    const resolvedVariants = variants.map((variant) => {
+      const color = colors.find((c) => c.id === variant.colorId);
+      if (!color) {
+        throw new NotFoundException(`Color not found: ${variant.colorId}`);
+      }
+
+      const incomingId = (variant as UpdateVariantDto & { id?: number }).id;
+      let matched =
+        (incomingId !== undefined ? existingById.get(incomingId) : undefined) ??
+        (variant.colorId !== undefined
+          ? existingByColorId.get(variant.colorId)
+          : undefined);
+
+      if (matched && keptVariantIds.has(matched.id)) {
+        matched = undefined;
+      }
+      if (matched) {
+        keptVariantIds.add(matched.id);
+      }
+
+      return { variant, color, matched };
+    });
+
+    // Delete only variants removed from the payload (never wipe kept variants)
+    const removedVariantIds = existingVariants
+      .filter((ev) => !keptVariantIds.has(ev.id))
+      .map((ev) => ev.id);
+
+    if (removedVariantIds.length > 0) {
+      await tx.productVariant.deleteMany({
+        where: { id: { in: removedVariantIds } },
+      });
+    }
+
+    const resolveNewInventoryFields = (
+      colorId: number,
+      colorSlug: string,
+      inv: NonNullable<UpdateVariantDto['inventory']>[number],
+    ) => {
+      const key = `${colorId}-${inv.size}`;
+      let preservedStock = inv.stock || 0;
+      let preservedBuyingPrice: number | null = inv.buyingPrice ?? null;
+      let preservedBarcode: string | null = inv.barcode ?? null;
+
+      const matchedBySku = inv.sku ? stockMap.get(inv.sku) : null;
+      const matchedByColorSize = stockByColorAndSize.get(key);
+
+      if (matchedBySku) {
+        preservedStock = matchedBySku.stock;
+        if (preservedBuyingPrice === null)
+          preservedBuyingPrice = matchedBySku.buyingPrice;
+        if (preservedBarcode === null) preservedBarcode = matchedBySku.barcode;
+      } else if (matchedByColorSize) {
+        preservedStock = matchedByColorSize.stock;
+        if (preservedBuyingPrice === null)
+          preservedBuyingPrice = matchedByColorSize.buyingPrice;
+        if (preservedBarcode === null)
+          preservedBarcode = matchedByColorSize.barcode;
+      }
+
+      const sku =
+        inv.sku ||
+        (generateFallbackSku
+          ? generateFallbackSku(colorSlug, inv.size!)
+          : inv.sku!);
+
+      return {
+        size: inv.size!,
+        sku,
+        barcode: preservedBarcode,
+        stock: preservedStock,
+        buyingPrice: preservedBuyingPrice,
+      };
+    };
+
+    for (const { variant, color, matched } of resolvedVariants) {
+      const variantSlug = variant.slug || `${productSlug}-${color.slug}`;
+      const variantExistingImages = variant.images || [];
+      const variantNewImages = newImagesByColorId?.get(variant.colorId!) || [];
+
+      const allVariantImages: Array<{
+        url: string;
+        imageKitId: string | null;
+        sortOrder: number;
+      }> = [];
+
+      // Kept images preserve their existing imageKitId matched by imageUrl
+      variantExistingImages.forEach((url, idx) => {
+        allVariantImages.push({
+          url,
+          imageKitId: existingImageKitIdByUrl.get(url) ?? null,
+          sortOrder: idx,
+        });
+      });
+
+      // Newly uploaded images carry their new ImageKit fileId
+      variantNewImages.forEach((img, idx) => {
+        allVariantImages.push({
+          url: img.url,
+          imageKitId: img.fileId,
+          sortOrder: variantExistingImages.length + idx,
+        });
+      });
+
+      if (matched) {
+        // Update existing ProductVariant in-place (preserves ProductVariant.id)
+        await tx.productVariant.update({
+          where: { id: matched.id },
+          data: {
+            colorId: variant.colorId!,
+            slug: variantSlug,
+            defaultImageIndex: variant.defaultImageIndex || 0,
+          },
+        });
+
+        // Replace images while preserving imageKitId on kept images
+        await tx.productImage.deleteMany({
+          where: { variantId: matched.id },
+        });
+        if (allVariantImages.length > 0) {
+          await tx.productImage.createMany({
+            data: allVariantImages.map((img) => ({
+              variantId: matched.id,
+              imageUrl: img.url,
+              imageKitId: img.imageKitId,
+              sortOrder: img.sortOrder,
+            })),
+          });
+        }
+
+        // Diff inventory by size: delete only removed sizes, update kept sizes in-place, create new sizes
+        const incomingInventory = variant.inventory || [];
+        const existingInvBySize = new Map(
+          matched.inventory.map((item) => [item.size, item]),
+        );
+        const keptInvIds = new Set<number>();
+
+        for (const inv of incomingInventory) {
+          const existingInv = inv.size
+            ? existingInvBySize.get(inv.size)
+            : undefined;
+          if (existingInv) {
+            keptInvIds.add(existingInv.id);
+          }
+        }
+
+        const removedInvIds = matched.inventory
+          .filter((item) => !keptInvIds.has(item.id))
+          .map((item) => item.id);
+
+        if (removedInvIds.length > 0) {
+          await tx.inventoryItem.deleteMany({
+            where: { id: { in: removedInvIds } },
+          });
+        }
+
+        for (const inv of incomingInventory) {
+          const existingInv = inv.size
+            ? existingInvBySize.get(inv.size)
+            : undefined;
+
+          if (existingInv) {
+            const preservedBuyingPrice =
+              inv.buyingPrice !== undefined && inv.buyingPrice !== null
+                ? inv.buyingPrice
+                : existingInv.buyingPrice !== null &&
+                    existingInv.buyingPrice !== undefined
+                  ? Number(existingInv.buyingPrice)
+                  : null;
+            const preservedBarcode =
+              inv.barcode !== undefined && inv.barcode !== null
+                ? inv.barcode
+                : existingInv.barcode;
+
+            await tx.inventoryItem.update({
+              where: { id: existingInv.id },
+              data: {
+                sku: inv.sku || existingInv.sku,
+                stock: existingInv.stock,
+                buyingPrice: preservedBuyingPrice,
+                barcode: preservedBarcode,
+              },
+            });
+          } else {
+            await tx.inventoryItem.create({
+              data: {
+                variantId: matched.id,
+                ...resolveNewInventoryFields(variant.colorId!, color.slug, inv),
+              },
+            });
+          }
+        }
+      } else {
+        // Create brand-new variant + images + inventory
+        const createdVariant = await tx.productVariant.create({
+          data: {
+            productId,
+            colorId: variant.colorId!,
+            slug: variantSlug,
+            defaultImageIndex: variant.defaultImageIndex || 0,
+          },
+        });
+
+        if (allVariantImages.length > 0) {
+          await tx.productImage.createMany({
+            data: allVariantImages.map((img) => ({
+              variantId: createdVariant.id,
+              imageUrl: img.url,
+              imageKitId: img.imageKitId,
+              sortOrder: img.sortOrder,
+            })),
+          });
+        }
+
+        if (variant.inventory && variant.inventory.length > 0) {
+          await tx.inventoryItem.createMany({
+            data: variant.inventory.map((inv) => ({
+              variantId: createdVariant.id,
+              ...resolveNewInventoryFields(variant.colorId!, color.slug, inv),
+            })),
+          });
+        }
+      }
+    }
   }
 
   // ─── Remove Product (Soft Delete) ───────────────────────────────────────
