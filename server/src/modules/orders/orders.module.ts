@@ -7,9 +7,11 @@ import { ShippingSettingsModule } from '../shipping-settings/shipping-settings.m
 import { EmailModule } from '../email/email.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { FacebookCapiModule } from '../facebook-capi/facebook-capi.module';
+import { AuthModule } from '../auth/auth.module';
 
 @Module({
   imports: [
+    AuthModule,
     RedisModule,
     DiscountsModule,
     ShippingSettingsModule,

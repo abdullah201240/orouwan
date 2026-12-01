@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from '@nestjs/swagger';
+import { JwtService } from '@nestjs/jwt';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import {
@@ -21,13 +22,69 @@ import {
 import { EditOrderDto } from './dto/edit-order.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AuthService } from '../auth/auth.service';
 import { FastifyRequest } from 'fastify';
 import { auth } from '../../lib/auth';
 
 @ApiTags('orders')
 @Controller('orders')
 export class OrdersController {
-  constructor(private readonly ordersService: OrdersService) {}
+  constructor(
+    private readonly ordersService: OrdersService,
+    private readonly jwtService: JwtService,
+    private readonly authService: AuthService,
+  ) {}
+
+  private async getVerifiedCustomerUserId(
+    req: FastifyRequest,
+  ): Promise<string | undefined> {
+    try {
+      const session = await auth.api.getSession({
+        headers: req.headers as Record<string, string>,
+      });
+      return session?.user?.id || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async isVerifiedAdmin(req: FastifyRequest): Promise<boolean> {
+    const cookies = req.cookies as Record<string, string> | undefined;
+    let token = cookies?.access_token;
+
+    if (!token) {
+      const authHeader = req.headers?.authorization;
+      if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+        token = authHeader.slice(7).trim();
+      }
+    }
+
+    if (!token) {
+      return false;
+    }
+
+    try {
+      const payload = await this.jwtService.verifyAsync<{
+        sub?: string;
+        jti?: string;
+      }>(token);
+      if (!payload?.sub || !payload?.jti) {
+        return false;
+      }
+
+      const isBlacklisted = await this.authService.isTokenBlacklisted(
+        payload.jti,
+      );
+      if (isBlacklisted) {
+        return false;
+      }
+
+      const employee = await this.authService.validateUser(payload.sub);
+      return Boolean(employee);
+    } catch {
+      return false;
+    }
+  }
 
   @Post()
   @Public()
@@ -43,26 +100,14 @@ export class OrdersController {
     @Request() req: FastifyRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
-    // Try to get user session for linking the order by passing headers directly
-    let userId: string | undefined;
-
-    try {
-      const session = await auth.api.getSession({
-        headers: req.headers as Record<string, string>,
-      });
-      userId = session?.user?.id;
-    } catch {
-      // Silently fail and treat as guest if session is invalid
-    }
-
-    // Fallback: If session lookup failed but sessionId header contains a user ID (does not start with 'session-')
-    if (!userId && sessionId && !sessionId.startsWith('session-')) {
-      userId = sessionId;
-    }
+    // Strictly resolve userId from verified Better Auth session (never trust x-session-id as userId)
+    const userId = await this.getVerifiedCustomerUserId(req);
+    const guestSessionId =
+      sessionId && sessionId.startsWith('session-') ? sessionId : undefined;
 
     return this.ordersService.createOrder(
       dto,
-      sessionId,
+      guestSessionId,
       userId,
       req.ip,
       req.headers['user-agent'],
@@ -91,23 +136,22 @@ export class OrdersController {
     @Request() req: FastifyRequest,
     @Headers('x-session-id') sessionId?: string,
   ) {
-    // Try to resolve authenticated user for ownership validation
-    let userId: string | undefined;
-    try {
-      const session = await auth.api.getSession({
-        headers: req.headers as Record<string, string>,
-      });
-      userId = session?.user?.id;
-    } catch {
-      // Fall through to session-based guest validation
+    // Allow verified admin JWT (used by admin/ dashboard) with full order + costing details
+    if (await this.isVerifiedAdmin(req)) {
+      return this.ordersService.getOrderById(orderId, undefined, undefined, true);
     }
 
-    // Fallback: treat non-prefixed sessionId as userId
-    if (!userId && sessionId && !sessionId.startsWith('session-')) {
-      userId = sessionId;
-    }
+    // Strictly resolve customer userId from verified Better Auth session
+    const userId = await this.getVerifiedCustomerUserId(req);
+    const guestSessionId =
+      sessionId && sessionId.startsWith('session-') ? sessionId : undefined;
 
-    return this.ordersService.getOrderById(orderId, userId, sessionId);
+    return this.ordersService.getOrderById(
+      orderId,
+      userId,
+      guestSessionId,
+      false,
+    );
   }
 
   @Get('user')

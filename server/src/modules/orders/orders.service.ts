@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  UnauthorizedException,
   Logger,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -68,7 +69,9 @@ export class OrdersService {
 
   private async mapOrderToResponse(
     order: Prisma.OrderGetPayload<{ include: { items: true } }>,
+    options?: { includeCosting?: boolean },
   ): Promise<OrderResponseDto> {
+    const includeCosting = options?.includeCosting === true;
     const orderData = order as unknown as {
       id: number;
       orderNumber: string;
@@ -135,16 +138,40 @@ export class OrdersService {
       inventoryItems.map((inv) => [`${inv.variantId}_${inv.size}`, inv.sku]),
     );
 
-    const costing = await this.prisma.orderCosting.findUnique({
-      where: { orderId: order.id },
-    });
-
-    const productCost = costing ? Number(costing.productCost) : 0;
-    const marketingCost = costing ? Number(costing.marketingCost) : 0;
-    const actualShippingCost = costing ? Number(costing.actualShippingCost) : 0;
-    const otherCosts = costing ? Number(costing.otherCosts) : 0;
     const receivedAmount = Number(orderData.receivedAmount || 0);
-    const actualProfit = receivedAmount - (productCost + marketingCost + actualShippingCost + otherCosts);
+    let costingFields:
+      | {
+          productCost: number;
+          marketingCost: number;
+          actualShippingCost: number;
+          otherCosts: number;
+          actualProfit: number;
+        }
+      | undefined;
+
+    if (includeCosting) {
+      const costing = await this.prisma.orderCosting.findUnique({
+        where: { orderId: order.id },
+      });
+
+      const productCost = costing ? Number(costing.productCost) : 0;
+      const marketingCost = costing ? Number(costing.marketingCost) : 0;
+      const actualShippingCost = costing
+        ? Number(costing.actualShippingCost)
+        : 0;
+      const otherCosts = costing ? Number(costing.otherCosts) : 0;
+      const actualProfit =
+        receivedAmount -
+        (productCost + marketingCost + actualShippingCost + otherCosts);
+
+      costingFields = {
+        productCost,
+        marketingCost,
+        actualShippingCost,
+        otherCosts,
+        actualProfit,
+      };
+    }
 
     return {
       id: orderData.id,
@@ -170,11 +197,7 @@ export class OrdersService {
       cancelReason: orderData.cancelReason || undefined,
       createdAt: orderData.createdAt,
       updatedAt: orderData.updatedAt,
-      productCost,
-      marketingCost,
-      actualShippingCost,
-      otherCosts,
-      actualProfit,
+      ...(costingFields ?? {}),
       items: orderData.items.map((item) => {
         const prod = productMap.get(item.productId);
         return {
@@ -199,8 +222,10 @@ export class OrdersService {
 
   private async mapOrdersToResponse(
     orders: Prisma.OrderGetPayload<{ include: { items: true } }>[],
+    options?: { includeCosting?: boolean },
   ): Promise<OrderResponseDto[]> {
     if (orders.length === 0) return [];
+    const includeCosting = options?.includeCosting === true;
 
     const productIdsSet = new Set<number>();
     const variantIdsSet = new Set<number>();
@@ -228,7 +253,7 @@ export class OrdersService {
             where: { variantId: { in: variantIds } },
           })
         : [],
-      orderIds.length > 0
+      includeCosting && orderIds.length > 0
         ? this.prisma.orderCosting.findMany({
             where: { orderId: { in: orderIds } },
           })
@@ -281,13 +306,36 @@ export class OrdersService {
         }>;
       };
 
-      const costing = costingMap.get(orderData.id);
-      const productCost = costing ? Number(costing.productCost) : 0;
-      const marketingCost = costing ? Number(costing.marketingCost) : 0;
-      const actualShippingCost = costing ? Number(costing.actualShippingCost) : 0;
-      const otherCosts = costing ? Number(costing.otherCosts) : 0;
       const receivedAmount = Number(orderData.receivedAmount || 0);
-      const actualProfit = receivedAmount - (productCost + marketingCost + actualShippingCost + otherCosts);
+      let costingFields:
+        | {
+            productCost: number;
+            marketingCost: number;
+            actualShippingCost: number;
+            otherCosts: number;
+            actualProfit: number;
+          }
+        | undefined;
+
+      if (includeCosting) {
+        const costing = costingMap.get(orderData.id);
+        const productCost = costing ? Number(costing.productCost) : 0;
+        const marketingCost = costing ? Number(costing.marketingCost) : 0;
+        const actualShippingCost = costing
+          ? Number(costing.actualShippingCost)
+          : 0;
+        const otherCosts = costing ? Number(costing.otherCosts) : 0;
+        const actualProfit =
+          receivedAmount -
+          (productCost + marketingCost + actualShippingCost + otherCosts);
+        costingFields = {
+          productCost,
+          marketingCost,
+          actualShippingCost,
+          otherCosts,
+          actualProfit,
+        };
+      }
 
       return {
         id: orderData.id,
@@ -313,11 +361,7 @@ export class OrdersService {
         cancelReason: orderData.cancelReason || undefined,
         createdAt: orderData.createdAt,
         updatedAt: orderData.updatedAt,
-        productCost,
-        marketingCost,
-        actualShippingCost,
-        otherCosts,
-        actualProfit,
+        ...(costingFields ?? {}),
         items: orderData.items.map((item) => {
           const prod = productMap.get(item.productId);
           return {
@@ -729,7 +773,14 @@ export class OrdersService {
     orderId: number,
     userId?: string,
     sessionId?: string,
+    isAdmin = false,
   ): Promise<OrderResponseDto> {
+    if (!isAdmin && !userId && !sessionId) {
+      throw new UnauthorizedException(
+        'Authentication or session ID is required',
+      );
+    }
+
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: { items: true },
@@ -739,16 +790,18 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    // Verify ownership
-    if (userId && order.userId !== userId) {
-      throw new NotFoundException('Order not found');
+    if (!isAdmin) {
+      // Verify ownership
+      if (userId && order.userId !== userId) {
+        throw new NotFoundException('Order not found');
+      }
+
+      if (!userId && sessionId && order.sessionId !== sessionId) {
+        throw new NotFoundException('Order not found');
+      }
     }
 
-    if (!userId && sessionId && order.sessionId !== sessionId) {
-      throw new NotFoundException('Order not found');
-    }
-
-    return await this.mapOrderToResponse(order);
+    return await this.mapOrderToResponse(order, { includeCosting: isAdmin });
   }
 
   async trackOrder(
@@ -957,7 +1010,9 @@ export class OrdersService {
       );
     }
 
-    return await this.mapOrderToResponse(updatedOrder);
+    return await this.mapOrderToResponse(updatedOrder, {
+      includeCosting: true,
+    });
   }
 
   private async deductStockForOrder(
@@ -1174,7 +1229,7 @@ export class OrdersService {
         : undefined;
 
     return {
-      orders: await this.mapOrdersToResponse(orders),
+      orders: await this.mapOrdersToResponse(orders, { includeCosting: true }),
       total,
       page,
       limit,
@@ -1253,7 +1308,9 @@ export class OrdersService {
       include: { items: true },
     });
 
-    return await this.mapOrderToResponse(updatedOrder);
+    return await this.mapOrderToResponse(updatedOrder, {
+      includeCosting: true,
+    });
   }
 
   async editOrder(
@@ -1719,6 +1776,8 @@ export class OrdersService {
       },
     });
 
-    return await this.mapOrderToResponse(updatedOrder);
+    return await this.mapOrderToResponse(updatedOrder, {
+      includeCosting: true,
+    });
   }
 }

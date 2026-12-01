@@ -1,13 +1,26 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { CartController } from './cart.controller';
 import { CartService } from './cart.service';
 import { RedisService } from '../redis/redis.service';
+
+jest.mock('../../lib/auth', () => ({
+  auth: {
+    api: {
+      getSession: jest.fn(),
+    },
+  },
+}));
+
+import { auth } from '../../lib/auth';
+
+const mockGetSession = auth.api.getSession as unknown as jest.Mock;
 
 describe('CartController', () => {
   let controller: CartController;
   let cartService: { [key: string]: jest.Mock };
   let redis: { [key: string]: jest.Mock };
+  const guestReq = { headers: {} } as any;
 
   beforeEach(async () => {
     cartService = {
@@ -16,6 +29,7 @@ describe('CartController', () => {
       updateCart: jest.fn(),
       removeFromCart: jest.fn(),
       clearCart: jest.fn(),
+      mergeCart: jest.fn(),
     };
     redis = {
       set: jest.fn().mockResolvedValue('OK'),
@@ -31,6 +45,8 @@ describe('CartController', () => {
     }).compile();
 
     controller = module.get<CartController>(CartController);
+    mockGetSession.mockReset();
+    mockGetSession.mockResolvedValue(null);
   });
 
   afterEach(() => jest.clearAllMocks());
@@ -38,8 +54,8 @@ describe('CartController', () => {
   // ─── getCart ──────────────────────────────────────────────────────────
 
   describe('getCart', () => {
-    it('throws BadRequestException when sessionId is missing', () => {
-      expect(() => controller.getCart(undefined as any)).toThrow(
+    it('throws BadRequestException when sessionId is missing and no auth session', async () => {
+      await expect(controller.getCart(guestReq, undefined as any)).rejects.toThrow(
         BadRequestException,
       );
     });
@@ -47,26 +63,36 @@ describe('CartController', () => {
     it('passes userId=undefined for session- prefixed sessionId', async () => {
       cartService.getCart.mockResolvedValue({ items: [] });
 
-      await controller.getCart('session-abc', undefined, undefined);
+      await controller.getCart(guestReq, 'session-abc', undefined, undefined);
 
       expect(cartService.getCart).toHaveBeenCalledWith(
         'session-abc',
         undefined,
         undefined,
-        undefined, // userId
+        undefined,
       );
     });
 
-    it('passes userId for non-prefixed sessionId', async () => {
+    it('rejects non-prefixed x-session-id when there is no verified Better Auth session', async () => {
+      mockGetSession.mockResolvedValue(null);
+
+      await expect(
+        controller.getCart(guestReq, 'user-123', 'SAVE10', 'test@test.com'),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(cartService.getCart).not.toHaveBeenCalled();
+    });
+
+    it('resolves userId strictly from verified Better Auth session', async () => {
+      mockGetSession.mockResolvedValue({ user: { id: 'verified-user-1' } });
       cartService.getCart.mockResolvedValue({ items: [] });
 
-      await controller.getCart('user-123', 'SAVE10', 'test@test.com');
+      await controller.getCart(guestReq, 'spoofed-user-999', 'SAVE10', 'test@test.com');
 
       expect(cartService.getCart).toHaveBeenCalledWith(
-        'user-123',
+        'verified-user-1',
         'SAVE10',
         'test@test.com',
-        'user-123', // userId derived
+        'verified-user-1',
       );
     });
   });
@@ -74,17 +100,23 @@ describe('CartController', () => {
   // ─── addToCart ────────────────────────────────────────────────────────
 
   describe('addToCart', () => {
-    it('throws BadRequestException when sessionId is missing', () => {
-      expect(() => controller.addToCart(undefined as any, {} as any)).toThrow(
-        BadRequestException,
-      );
+    it('throws BadRequestException when sessionId is missing', async () => {
+      await expect(
+        controller.addToCart(guestReq, undefined as any, {} as any),
+      ).rejects.toThrow(BadRequestException);
     });
 
-    it('delegates to cartService', async () => {
+    it('rejects non-prefixed x-session-id without verified session', async () => {
+      await expect(
+        controller.addToCart(guestReq, 'victim-user-id', { items: [] } as any),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('delegates to cartService for guest session-', async () => {
       const dto = { items: [{ variantId: 1, quantity: 2 }] } as any;
       cartService.addToCart.mockResolvedValue({ success: true });
 
-      const result = await controller.addToCart('session-1', dto);
+      const result = await controller.addToCart(guestReq, 'session-1', dto);
 
       expect(cartService.addToCart).toHaveBeenCalledWith('session-1', dto);
       expect(result).toEqual({ success: true });
@@ -94,17 +126,17 @@ describe('CartController', () => {
   // ─── updateCart ───────────────────────────────────────────────────────
 
   describe('updateCart', () => {
-    it('throws BadRequestException when sessionId is missing', () => {
-      expect(() => controller.updateCart(undefined as any, {} as any)).toThrow(
-        BadRequestException,
-      );
+    it('throws BadRequestException when sessionId is missing', async () => {
+      await expect(
+        controller.updateCart(guestReq, undefined as any, {} as any),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('delegates to cartService', async () => {
       const dto = { items: [{ variantId: 1, quantity: 5 }] } as any;
       cartService.updateCart.mockResolvedValue({ updated: true });
 
-      const result = await controller.updateCart('session-1', dto);
+      const result = await controller.updateCart(guestReq, 'session-1', dto);
 
       expect(cartService.updateCart).toHaveBeenCalledWith('session-1', dto);
       expect(result).toEqual({ updated: true });
@@ -114,16 +146,16 @@ describe('CartController', () => {
   // ─── removeFromCart ───────────────────────────────────────────────────
 
   describe('removeFromCart', () => {
-    it('throws BadRequestException when sessionId is missing', () => {
-      expect(() => controller.removeFromCart(undefined as any, 1)).toThrow(
-        BadRequestException,
-      );
+    it('throws BadRequestException when sessionId is missing', async () => {
+      await expect(
+        controller.removeFromCart(guestReq, undefined as any, 1),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('delegates to cartService', async () => {
       cartService.removeFromCart.mockResolvedValue({ removed: true });
 
-      const result = await controller.removeFromCart('session-1', 42);
+      const result = await controller.removeFromCart(guestReq, 'session-1', 42);
 
       expect(cartService.removeFromCart).toHaveBeenCalledWith('session-1', 42);
       expect(result).toEqual({ removed: true });
@@ -133,16 +165,16 @@ describe('CartController', () => {
   // ─── clearCart ────────────────────────────────────────────────────────
 
   describe('clearCart', () => {
-    it('throws BadRequestException when sessionId is missing', () => {
-      expect(() => controller.clearCart(undefined as any)).toThrow(
-        BadRequestException,
-      );
+    it('throws BadRequestException when sessionId is missing', async () => {
+      await expect(
+        controller.clearCart(guestReq, undefined as any),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('delegates to cartService', async () => {
       cartService.clearCart.mockResolvedValue({ cleared: true });
 
-      const result = await controller.clearCart('session-1');
+      const result = await controller.clearCart(guestReq, 'session-1');
 
       expect(cartService.clearCart).toHaveBeenCalledWith('session-1');
       expect(result).toEqual({ cleared: true });
@@ -154,7 +186,7 @@ describe('CartController', () => {
   describe('saveGuestEmail', () => {
     it('throws BadRequestException when sessionId is missing', async () => {
       await expect(
-        controller.saveGuestEmail(undefined as any, {
+        controller.saveGuestEmail(guestReq, undefined as any, {
           email: 'test@test.com',
         }),
       ).rejects.toThrow(BadRequestException);
@@ -162,12 +194,12 @@ describe('CartController', () => {
 
     it('throws BadRequestException when email is missing', async () => {
       await expect(
-        controller.saveGuestEmail('session-1', { email: '' }),
+        controller.saveGuestEmail(guestReq, 'session-1', { email: '' }),
       ).rejects.toThrow(BadRequestException);
     });
 
     it('stores email in Redis with 7-day TTL', async () => {
-      const result = await controller.saveGuestEmail('session-1', {
+      const result = await controller.saveGuestEmail(guestReq, 'session-1', {
         email: 'guest@test.com',
         name: 'Guest',
       });
@@ -186,25 +218,54 @@ describe('CartController', () => {
   describe('saveCheckoutSession', () => {
     it('throws BadRequestException when sessionId is missing', async () => {
       await expect(
-        controller.saveCheckoutSession(undefined as any, {}),
+        controller.saveCheckoutSession(guestReq, undefined as any, {}),
       ).rejects.toThrow(BadRequestException);
     });
 
     it('stores session in Redis with updatedAt timestamp', async () => {
       const body = { step: 'shipping', cartTotal: 100 };
 
-      const result = await controller.saveCheckoutSession('session-1', body);
+      const result = await controller.saveCheckoutSession(guestReq, 'session-1', body);
 
       expect(redis.set).toHaveBeenCalledWith(
         'checkout-session:session-1',
         expect.stringContaining('"step":"shipping"'),
         7 * 24 * 60 * 60,
       );
-      // Verify updatedAt is added
       const storedData = JSON.parse(redis.set.mock.calls[0][1]);
       expect(storedData).toHaveProperty('updatedAt');
       expect(storedData.step).toBe('shipping');
       expect(result).toEqual({ success: true });
+    });
+  });
+
+  // ─── mergeCart ────────────────────────────────────────────────────────
+
+  describe('mergeCart', () => {
+    it('rejects mergeCart when no verified Better Auth session exists', async () => {
+      mockGetSession.mockResolvedValue(null);
+
+      await expect(
+        controller.mergeCart(guestReq, 'victim-user-id', {
+          guestSessionId: 'session-guest-1',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(cartService.mergeCart).not.toHaveBeenCalled();
+    });
+
+    it('merges guest cart into verified Better Auth user id', async () => {
+      mockGetSession.mockResolvedValue({ user: { id: 'verified-user-1' } });
+      cartService.mergeCart.mockResolvedValue({ merged: true });
+
+      const result = await controller.mergeCart(guestReq, 'spoofed-id', {
+        guestSessionId: 'session-guest-1',
+      });
+
+      expect(cartService.mergeCart).toHaveBeenCalledWith(
+        'session-guest-1',
+        'verified-user-1',
+      );
+      expect(result).toEqual({ merged: true });
     });
   });
 });

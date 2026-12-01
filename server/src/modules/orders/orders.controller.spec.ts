@@ -1,7 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { JwtService } from '@nestjs/jwt';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AuthService } from '../auth/auth.service';
 
 // Mock the auth module used by the controller
 jest.mock('../../lib/auth', () => ({
@@ -19,6 +21,8 @@ const mockGetSession = auth.api.getSession as unknown as jest.Mock;
 describe('OrdersController', () => {
   let controller: OrdersController;
   let ordersService: { [key: string]: jest.Mock };
+  let jwtService: { verifyAsync: jest.Mock };
+  let authService: { isTokenBlacklisted: jest.Mock; validateUser: jest.Mock };
 
   beforeEach(async () => {
     ordersService = {
@@ -33,10 +37,21 @@ describe('OrdersController', () => {
       assignDeliveryAgent: jest.fn(),
       editOrder: jest.fn(),
     };
+    jwtService = {
+      verifyAsync: jest.fn(),
+    };
+    authService = {
+      isTokenBlacklisted: jest.fn().mockResolvedValue(false),
+      validateUser: jest.fn().mockResolvedValue({ id: 'emp-1', email: 'admin@orouwan.com' }),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [OrdersController],
-      providers: [{ provide: OrdersService, useValue: ordersService }],
+      providers: [
+        { provide: OrdersService, useValue: ordersService },
+        { provide: JwtService, useValue: jwtService },
+        { provide: AuthService, useValue: authService },
+      ],
     }).compile();
 
     controller = module.get<OrdersController>(OrdersController);
@@ -68,7 +83,7 @@ describe('OrdersController', () => {
       );
     });
 
-    it('falls back to sessionId as userId when auth fails', async () => {
+    it('does NOT resolve userId from non-prefixed x-session-id when auth fails', async () => {
       mockGetSession.mockRejectedValue(new Error('no session'));
       ordersService.createOrder.mockResolvedValue({ id: 1 });
       const dto = { items: [] } as any;
@@ -79,11 +94,10 @@ describe('OrdersController', () => {
 
       await controller.createOrder(dto, req, 'user-42');
 
-      // sessionId doesn't start with 'session-', so it becomes userId
       expect(ordersService.createOrder).toHaveBeenCalledWith(
         dto,
-        'user-42',
-        'user-42',
+        undefined,
+        undefined,
         '127.0.0.1',
         'Chrome',
       );
@@ -171,7 +185,7 @@ describe('OrdersController', () => {
   // ─── getOrder ─────────────────────────────────────────────────────────
 
   describe('getOrder', () => {
-    it('resolves userId from auth session', async () => {
+    it('resolves userId from auth session and passes isAdmin=false', async () => {
       mockGetSession.mockResolvedValue({ user: { id: 'user-1' } });
       ordersService.getOrderById.mockResolvedValue({ id: 1 });
       const req = { headers: {} } as any;
@@ -182,10 +196,11 @@ describe('OrdersController', () => {
         1,
         'user-1',
         'session-abc',
+        false,
       );
     });
 
-    it('falls back to sessionId as userId when no auth session', async () => {
+    it('does NOT resolve userId from non-prefixed x-session-id when no auth session', async () => {
       mockGetSession.mockRejectedValue(new Error('no'));
       ordersService.getOrderById.mockResolvedValue({ id: 1 });
       const req = { headers: {} } as any;
@@ -194,9 +209,30 @@ describe('OrdersController', () => {
 
       expect(ordersService.getOrderById).toHaveBeenCalledWith(
         1,
-        'user-5',
-        'user-5',
+        undefined,
+        undefined,
+        false,
       );
+    });
+
+    it('allows verified admin JWT cookie and passes isAdmin=true', async () => {
+      jwtService.verifyAsync.mockResolvedValue({ sub: 'emp-1', jti: 'jti-1' });
+      ordersService.getOrderById.mockResolvedValue({ id: 1, productCost: 500 });
+      const req = {
+        cookies: { access_token: 'valid-admin-jwt' },
+        headers: {},
+      } as any;
+
+      const result = await controller.getOrder(1, req, undefined);
+
+      expect(jwtService.verifyAsync).toHaveBeenCalledWith('valid-admin-jwt');
+      expect(ordersService.getOrderById).toHaveBeenCalledWith(
+        1,
+        undefined,
+        undefined,
+        true,
+      );
+      expect(result).toEqual({ id: 1, productCost: 500 });
     });
   });
 

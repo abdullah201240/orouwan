@@ -8,8 +8,9 @@ import {
   Param,
   Headers,
   Query,
-  UseGuards,
+  Request,
   BadRequestException,
+  UnauthorizedException,
   HttpCode,
   ParseIntPipe,
 } from '@nestjs/common';
@@ -17,14 +18,15 @@ import {
   ApiTags,
   ApiOperation,
   ApiResponse,
-  ApiBearerAuth,
   ApiHeader,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import { FastifyRequest } from 'fastify';
 import { CartService } from './cart.service';
 import { RedisService } from '../redis/redis.service';
 import { AddToCartDto, UpdateCartDto } from './dto/cart.dto';
 import { Public } from '../../common/decorators/public.decorator';
+import { auth } from '../../lib/auth';
 
 @ApiTags('cart')
 @Controller('cart')
@@ -34,13 +36,39 @@ export class CartController {
     private readonly redis: RedisService,
   ) {}
 
-  private getSessionId(headers: Record<string, string>): string {
-    // Use existing session ID or generate a simple one based on IP
-    const forwarded = headers['x-forwarded-for'];
-    const ip = forwarded
-      ? forwarded.split(',')[0]
-      : headers['x-real-ip'] || 'unknown';
-    return `session-${ip}-${Date.now()}`;
+  private async getVerifiedUserId(
+    req: FastifyRequest,
+  ): Promise<string | undefined> {
+    try {
+      const session = await auth.api.getSession({
+        headers: req.headers as Record<string, string>,
+      });
+      return session?.user?.id || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async resolveCartIdentity(
+    req: FastifyRequest,
+    headerSessionId?: string,
+  ): Promise<{ sessionId: string; userId?: string }> {
+    const verifiedUserId = await this.getVerifiedUserId(req);
+    if (verifiedUserId) {
+      return { sessionId: verifiedUserId, userId: verifiedUserId };
+    }
+
+    if (!headerSessionId) {
+      throw new BadRequestException('Session ID is required');
+    }
+
+    if (!headerSessionId.startsWith('session-')) {
+      throw new UnauthorizedException(
+        'Valid authentication or guest session ID is required',
+      );
+    }
+
+    return { sessionId: headerSessionId, userId: undefined };
   }
 
   @Get()
@@ -49,22 +77,22 @@ export class CartController {
   @ApiResponse({ status: 200, description: 'Cart retrieved' })
   @ApiHeader({
     name: 'x-session-id',
-    required: true,
+    required: false,
     description: 'Session ID for guest cart',
   })
-  getCart(
-    @Headers('x-session-id') sessionId: string,
+  async getCart(
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId?: string,
     @Query('couponCode') couponCode?: string,
     @Query('email') email?: string,
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
-
-    // If sessionId doesn't start with 'session-', it's likely a userId
-    const userId = sessionId.startsWith('session-') ? undefined : sessionId;
-
-    return this.cartService.getCart(sessionId, couponCode, email, userId);
+    const identity = await this.resolveCartIdentity(req, sessionId);
+    return this.cartService.getCart(
+      identity.sessionId,
+      couponCode,
+      email,
+      identity.userId,
+    );
   }
 
   @Post()
@@ -74,17 +102,16 @@ export class CartController {
   @ApiResponse({ status: 201, description: 'Items added to cart' })
   @ApiHeader({
     name: 'x-session-id',
-    required: true,
+    required: false,
     description: 'Session ID for guest cart',
   })
-  addToCart(
-    @Headers('x-session-id') sessionId: string,
+  async addToCart(
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId: string | undefined,
     @Body() dto: AddToCartDto,
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
-    return this.cartService.addToCart(sessionId, dto);
+    const identity = await this.resolveCartIdentity(req, sessionId);
+    return this.cartService.addToCart(identity.sessionId, dto);
   }
 
   @Patch()
@@ -94,17 +121,16 @@ export class CartController {
   @ApiResponse({ status: 200, description: 'Cart updated' })
   @ApiHeader({
     name: 'x-session-id',
-    required: true,
+    required: false,
     description: 'Session ID for guest cart',
   })
-  updateCart(
-    @Headers('x-session-id') sessionId: string,
+  async updateCart(
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId: string | undefined,
     @Body() dto: UpdateCartDto,
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
-    return this.cartService.updateCart(sessionId, dto);
+    const identity = await this.resolveCartIdentity(req, sessionId);
+    return this.cartService.updateCart(identity.sessionId, dto);
   }
 
   @Delete('item/:itemId')
@@ -113,17 +139,16 @@ export class CartController {
   @ApiResponse({ status: 200, description: 'Item removed from cart' })
   @ApiHeader({
     name: 'x-session-id',
-    required: true,
+    required: false,
     description: 'Session ID for guest cart',
   })
-  removeFromCart(
-    @Headers('x-session-id') sessionId: string,
+  async removeFromCart(
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId: string | undefined,
     @Param('itemId', ParseIntPipe) itemId: number,
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
-    return this.cartService.removeFromCart(sessionId, itemId);
+    const identity = await this.resolveCartIdentity(req, sessionId);
+    return this.cartService.removeFromCart(identity.sessionId, itemId);
   }
 
   @Delete()
@@ -132,14 +157,15 @@ export class CartController {
   @ApiResponse({ status: 200, description: 'Cart cleared' })
   @ApiHeader({
     name: 'x-session-id',
-    required: true,
+    required: false,
     description: 'Session ID for guest cart',
   })
-  clearCart(@Headers('x-session-id') sessionId: string) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
-    return this.cartService.clearCart(sessionId);
+  async clearCart(
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId?: string,
+  ) {
+    const identity = await this.resolveCartIdentity(req, sessionId);
+    return this.cartService.clearCart(identity.sessionId);
   }
 
   // ==================== GUEST CHECKOUT EMAIL ====================
@@ -150,18 +176,17 @@ export class CartController {
   @ApiOperation({ summary: 'Save guest email for abandoned cart recovery' })
   @ApiResponse({ status: 200, description: 'Email saved successfully' })
   async saveGuestEmail(
-    @Headers('x-session-id') sessionId: string,
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId: string | undefined,
     @Body() body: { email: string; name?: string },
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
+    const identity = await this.resolveCartIdentity(req, sessionId);
     if (!body.email) {
       throw new BadRequestException('Email is required');
     }
 
     // Store in Redis with 7-day TTL
-    const emailKey = `checkout-email:${sessionId}`;
+    const emailKey = `checkout-email:${identity.sessionId}`;
     await this.redis.set(
       emailKey,
       JSON.stringify({ email: body.email, name: body.name }),
@@ -179,14 +204,13 @@ export class CartController {
   @ApiOperation({ summary: 'Save real-time checkout session progress' })
   @ApiResponse({ status: 200, description: 'Checkout session saved' })
   async saveCheckoutSession(
-    @Headers('x-session-id') sessionId: string,
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId: string | undefined,
     @Body() body: any,
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('Session ID is required');
-    }
+    const identity = await this.resolveCartIdentity(req, sessionId);
 
-    const sessionKey = `checkout-session:${sessionId}`;
+    const sessionKey = `checkout-session:${identity.sessionId}`;
     const sessionData = {
       ...body,
       updatedAt: new Date().toISOString(),
@@ -207,19 +231,23 @@ export class CartController {
   @ApiResponse({ status: 200, description: 'Carts merged successfully' })
   @ApiHeader({
     name: 'x-session-id',
-    required: true,
-    description: 'Current user session ID (userId)',
+    required: false,
+    description: 'Deprecated: user identity is resolved from verified session',
   })
   async mergeCart(
-    @Headers('x-session-id') sessionId: string,
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') _sessionId: string | undefined,
     @Body() body: { guestSessionId: string },
   ) {
-    if (!sessionId) {
-      throw new BadRequestException('User session ID is required');
+    const verifiedUserId = await this.getVerifiedUserId(req);
+    if (!verifiedUserId) {
+      throw new UnauthorizedException(
+        'Authentication is required to merge cart',
+      );
     }
-    if (!body.guestSessionId) {
-      throw new BadRequestException('Guest session ID is required');
+    if (!body?.guestSessionId || !body.guestSessionId.startsWith('session-')) {
+      throw new BadRequestException('Valid guest session ID is required');
     }
-    return this.cartService.mergeCart(body.guestSessionId, sessionId);
+    return this.cartService.mergeCart(body.guestSessionId, verifiedUserId);
   }
 }

@@ -1,5 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  NotFoundException,
+  BadRequestException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { PrismaService } from '../../config/prisma.service';
 import { RedisService } from '../redis/redis.service';
@@ -150,25 +154,90 @@ describe('OrdersService', () => {
   afterEach(() => jest.clearAllMocks());
 
   describe('getOrderById', () => {
-    it('should return an order by id', async () => {
+    it('should throw UnauthorizedException when called with no userId, no sessionId, and not admin (fail closed)', async () => {
       mockPrisma.order.findUnique.mockResolvedValue(mockOrder);
+
+      await expect(
+        service.getOrderById(1001, undefined, undefined),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should return an order by id for matching guest sessionId and strip costing fields', async () => {
+      mockPrisma.order.findUnique.mockResolvedValue(mockOrder);
+      mockPrisma.orderCosting.findUnique.mockResolvedValue({
+        productCost: 500,
+        marketingCost: 100,
+        actualShippingCost: 60,
+        otherCosts: 40,
+      });
       mockPrisma.product.findMany.mockResolvedValue([
         { id: 100, categoryId: 1, category: { name: 'Clothing' } },
       ]);
       mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
 
-      const result = await service.getOrderById(1);
+      const result = await service.getOrderById(1, undefined, 'session-1');
 
       expect(result.orderNumber).toBe('ORUWAN-10001');
       expect(result.total).toBe(2080);
+      expect(result).not.toHaveProperty('productCost');
+      expect(result).not.toHaveProperty('marketingCost');
+      expect(result).not.toHaveProperty('actualShippingCost');
+      expect(result).not.toHaveProperty('otherCosts');
+      expect(result).not.toHaveProperty('actualProfit');
+    });
+
+    it('should strip internal costing fields for customer order lookup', async () => {
+      const userOrder = { ...mockOrder, userId: 'user-1' };
+      mockPrisma.order.findUnique.mockResolvedValue(userOrder);
+      mockPrisma.orderCosting.findUnique.mockResolvedValue({
+        productCost: 500,
+        marketingCost: 100,
+        actualShippingCost: 60,
+        otherCosts: 40,
+      });
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.getOrderById(1, 'user-1', undefined);
+
+      expect(result.orderNumber).toBe('ORUWAN-10001');
+      expect(result).not.toHaveProperty('productCost');
+      expect(result).not.toHaveProperty('marketingCost');
+      expect(result).not.toHaveProperty('actualShippingCost');
+      expect(result).not.toHaveProperty('otherCosts');
+      expect(result).not.toHaveProperty('actualProfit');
+    });
+
+    it('should include internal costing fields for verified admin lookup', async () => {
+      mockPrisma.order.findUnique.mockResolvedValue({
+        ...mockOrder,
+        receivedAmount: 2080,
+      });
+      mockPrisma.orderCosting.findUnique.mockResolvedValue({
+        productCost: 500,
+        marketingCost: 100,
+        actualShippingCost: 60,
+        otherCosts: 40,
+      });
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.getOrderById(1, undefined, undefined, true);
+
+      expect(result.orderNumber).toBe('ORUWAN-10001');
+      expect(result.productCost).toBe(500);
+      expect(result.marketingCost).toBe(100);
+      expect(result.actualShippingCost).toBe(60);
+      expect(result.otherCosts).toBe(40);
+      expect(result.actualProfit).toBe(1380);
     });
 
     it('should throw NotFoundException when order not found', async () => {
       mockPrisma.order.findUnique.mockResolvedValue(null);
 
-      await expect(service.getOrderById(999)).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.getOrderById(999, undefined, 'session-1'),
+      ).rejects.toThrow(NotFoundException);
     });
 
     it('should throw NotFoundException when userId does not match', async () => {
