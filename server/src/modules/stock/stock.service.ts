@@ -314,10 +314,12 @@ export class StockService {
       this.prisma.inventoryItem.count({ where: { stock: { gt: 0, lte: 10 } } }),
       this.prisma.inventoryItem.count({ where: { stock: { lte: 0 } } }),
       this.prisma.inventoryItem.aggregate({ _sum: { stock: true } }),
+      // Schema mapping (prisma/schema.prisma:242-258):
+      // model InventoryItem (no @@map -> "InventoryItem"), stock (no @map -> "stock"), buyingPrice (@map("buying_price") -> "buying_price")
       this.prisma.$queryRaw<Array<{ totalValue: number | string | null }>>`
-        SELECT COALESCE(SUM(stock * COALESCE(buying_price, 0)), 0) AS "totalValue"
+        SELECT COALESCE(SUM("stock" * COALESCE("buying_price", 0)), 0) AS "totalValue"
         FROM "InventoryItem"
-        WHERE stock > 0
+        WHERE "stock" > 0
       `,
     ]);
 

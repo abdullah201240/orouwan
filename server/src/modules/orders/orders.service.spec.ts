@@ -605,6 +605,7 @@ describe('OrdersService', () => {
       );
       expect(txInventoryUpdate).not.toHaveBeenCalled();
       expect(txStockMovementCreate).not.toHaveBeenCalled();
+      expect(mockEmailQueue.add).not.toHaveBeenCalled();
     });
   });
 
@@ -667,6 +668,40 @@ describe('OrdersService', () => {
       ).rejects.toThrow(NotFoundException);
 
       expect(mockRedis.del).toHaveBeenCalledWith('order:idempotency:idem-fail');
+    });
+
+    it('should not delete idempotency key or fail order if post-commit redis.set throws', async () => {
+      mockRedis.setIfNotExists.mockResolvedValue(true);
+      mockRedis.incr.mockResolvedValue(3);
+      mockRedis.set.mockRejectedValueOnce(new Error('Redis timeout'));
+      mockPrisma.productVariant.findMany.mockResolvedValue([mockVariant]);
+      mockDiscounts.calculateDiscounts.mockResolvedValue({
+        totalDiscount: 0,
+        appliedDiscounts: [],
+      });
+      mockShippingSettings.calculateShippingCost.mockResolvedValue(80);
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          order: { create: jest.fn().mockResolvedValue(mockOrder) },
+          discount: { updateMany: jest.fn() },
+          cartItem: { updateMany: jest.fn() },
+          inventoryItem: {
+            findFirst: jest.fn().mockResolvedValue({ id: 1, sku: 'TSH-RED-M', stock: 50 }),
+            update: jest.fn().mockResolvedValue({ id: 1, stock: 48 }),
+          },
+          stockMovement: { create: jest.fn() },
+        }),
+      );
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.createOrder(
+        { ...baseDto, idempotencyKey: 'idem-redis-err' },
+        'sess-1',
+      );
+
+      expect(result.id).toBe(1);
+      expect(mockRedis.del).not.toHaveBeenCalledWith('order:idempotency:idem-redis-err');
     });
 
     it('should enforce coupon usageLimit atomically inside $transaction and reject when count is 0', async () => {

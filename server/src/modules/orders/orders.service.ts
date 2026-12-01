@@ -693,10 +693,18 @@ export class OrdersService {
         return createdOrder;
       });
 
+      // Order is committed in DB — do not delete idempotency key on any subsequent error
+      acquiredIdempotencyLock = false;
+
       // Store idempotency key → orderId mapping (TTL: 1 hour)
       if (idempotencyRedisKey) {
-        await this.redis.set(idempotencyRedisKey, String(order.id), 3600);
-        acquiredIdempotencyLock = false;
+        try {
+          await this.redis.set(idempotencyRedisKey, String(order.id), 3600);
+        } catch (redisErr) {
+          this.logger.warn(
+            `Failed to persist completed idempotency key ${idempotencyRedisKey} for order ${order.id}: ${redisErr instanceof Error ? redisErr.message : String(redisErr)}`,
+          );
+        }
       }
     } catch (error) {
       if (acquiredIdempotencyLock && idempotencyRedisKey) {
@@ -1013,11 +1021,12 @@ export class OrdersService {
     }
 
     let updatedOrder: Prisma.OrderGetPayload<{ include: { items: true } }>;
+    let shouldSendStatusEmail = true;
 
     if (dto.status === 'cancelled' && wasStockDeducted) {
       // Atomically transition to cancelled and restore stock inside one transaction
-      // so concurrent cancel calls cannot double-restore stock.
-      updatedOrder = await this.prisma.$transaction(async (tx) => {
+      // so concurrent cancel calls cannot double-restore stock or send duplicate emails.
+      const cancelResult = await this.prisma.$transaction(async (tx) => {
         const result = await tx.order.updateMany({
           where: { id: orderId, status: { not: 'cancelled' } },
           data: updateData,
@@ -1034,8 +1043,10 @@ export class OrdersService {
         if (!refreshed) {
           throw new NotFoundException('Order not found');
         }
-        return refreshed;
+        return { order: refreshed, didTransition: result.count === 1 };
       });
+      updatedOrder = cancelResult.order;
+      shouldSendStatusEmail = cancelResult.didTransition;
     } else {
       updatedOrder = await this.prisma.order.update({
         where: { id: orderId },
@@ -1054,7 +1065,7 @@ export class OrdersService {
     };
 
     const emailType = emailTypeMap[dto.status];
-    if (emailType && updatedOrder.customerEmail && updatedOrder.customerEmail.trim() !== '' && !updatedOrder.customerEmail.includes('orouwan-guest.com')) {
+    if (shouldSendStatusEmail && emailType && updatedOrder.customerEmail && updatedOrder.customerEmail.trim() !== '' && !updatedOrder.customerEmail.includes('orouwan-guest.com')) {
       await this.emailQueue.add(
         'order-status',
         {
