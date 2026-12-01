@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "module": "commonjs",
+    "target": "ES2023",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "skipLibCheck": true,
+    "strict": false,
+    "outDir": "./",
+    "baseUrl": "./",
+    "paths": {
+      "@prisma/client": ["./generated/prisma/client"],
+      "*": ["./node_modules/*"]
+    }
+  },
+  "include": ["seeds.ts"],
+  "exclude": ["node_modules", "src"]
+}

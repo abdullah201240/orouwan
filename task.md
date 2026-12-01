@@ -1,0 +1,5 @@
+- `[x]` Query and detect complementary matching cross-sell products on PDP mount.
+- `[x]` Implement matching set bundle state management (selection, checkboxes, size dropdowns).
+- `[x]` Create and style the "Frequently Bought Together" box inside `ProductInfo.tsx`.
+- `[x]` Implement unified "Add Set to Cart" action handling.
+- `[x]` Verify compilation and walkthrough.

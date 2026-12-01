@@ -1,0 +1,5 @@
+# This is a manual migration file
+# Created to track the addition of shortDescription and longDescription fields
+
+[[migration]]
+name = "add_product_description_fields"
