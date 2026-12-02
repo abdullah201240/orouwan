@@ -6,11 +6,13 @@ import { PrismaService } from '../../config/prisma.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CreateDiscountDto } from './dto/create-discount.dto';
 import { UpdateDiscountDto } from './dto/update-discount.dto';
+import { CacheInvalidationService } from '../cache-invalidation/cache-invalidation.service';
 
 describe('DiscountsController', () => {
   let controller: DiscountsController;
   let discountsService: { [key: string]: jest.Mock };
   let prisma: { discount: { [key: string]: jest.Mock } };
+  let cacheInvalidation: { invalidateDiscountCache: jest.Mock };
 
   beforeEach(async () => {
     discountsService = {
@@ -27,11 +29,16 @@ describe('DiscountsController', () => {
       },
     };
 
+    cacheInvalidation = {
+      invalidateDiscountCache: jest.fn().mockResolvedValue(undefined),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       controllers: [DiscountsController],
       providers: [
         { provide: DiscountsService, useValue: discountsService },
         { provide: PrismaService, useValue: prisma },
+        { provide: CacheInvalidationService, useValue: cacheInvalidation },
       ],
     }).compile();
 

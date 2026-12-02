@@ -114,7 +114,12 @@ export class CacheInvalidationService {
    */
   async invalidateProductCache(categoryId?: number): Promise<void> {
     if (categoryId) {
-      await this.deleteByPatterns(`products:category:${categoryId}:*`);
+      await this.deleteByPatterns(
+        `products:category:${categoryId}:*`,
+        'products:list:*',
+        'products:cursor:*',
+        'products:bff:*',
+      );
     } else {
       await this.deleteByPatterns('products:*');
     }
@@ -140,12 +145,17 @@ export class CacheInvalidationService {
   }
 
   /**
-   * Invalidate discount + cart + homepage caches.
-   * Discounts affect cart totals and homepage promotions.
+   * Invalidate discount + cart + homepage + product listing caches.
+   * Discounts affect cart totals, product listings, and homepage promotions.
    */
   async invalidateDiscountCache(): Promise<void> {
-    await this.deleteByPatterns('discounts:*');
-    await this.deleteByPatterns('cart:*');
+    await this.deleteByPatterns(
+      'discounts:*',
+      'cart:*',
+      'products:list:*',
+      'products:cursor:*',
+      'products:bff:*',
+    );
     await this.deleteKeys('homepage:data');
     await this.revalidatePages(['/'], ['homepage']);
   }
@@ -156,6 +166,11 @@ export class CacheInvalidationService {
    */
   async invalidateStockCache(): Promise<void> {
     await this.deleteKeys('stock:stats');
+    await this.deleteByPatterns(
+      'products:list:*',
+      'products:cursor:*',
+      'products:bff:*',
+    );
     await this.revalidatePages(
       ['/products/[slug]', '/collections/[slug]', '/'],
       ['products', 'homepage'],

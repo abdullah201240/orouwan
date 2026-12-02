@@ -23,6 +23,7 @@ import { ShippingSettingsService } from '../shipping-settings/shipping-settings.
 import { EmailType } from '../email/email.interface';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FacebookCapiService } from '../facebook-capi/facebook-capi.service';
+import { CacheInvalidationService } from '../cache-invalidation/cache-invalidation.service';
 
 import {
   Prisma,
@@ -42,6 +43,7 @@ export class OrdersService {
     @InjectQueue('email-queue') private readonly emailQueue: Queue,
     private readonly notifications: NotificationsService,
     private readonly facebookCapi: FacebookCapiService,
+    private readonly cacheInvalidation: CacheInvalidationService,
   ) {}
 
   private async generateOrderNumber(): Promise<string> {
@@ -731,6 +733,15 @@ export class OrdersService {
       await this.redis.del(`discounts:coupon:${normalizedCode}`);
     }
 
+    // Invalidate stock & product listing caches (non-blocking)
+    try {
+      await this.cacheInvalidation.invalidateStockCache();
+    } catch (cacheErr) {
+      this.logger.warn(
+        `Failed to invalidate stock cache after order creation: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`,
+      );
+    }
+
     // ✅ ADD ORDER CONFIRMATION EMAIL TO QUEUE (Non-blocking)
     if (order.customerEmail && order.customerEmail.trim() !== '' && !order.customerEmail.includes('orouwan-guest.com')) {
       await this.emailQueue.add(
@@ -1053,6 +1064,16 @@ export class OrdersService {
         data: updateData,
         include: { items: true },
       });
+    }
+
+    if (dto.status === 'cancelled' && wasStockDeducted && shouldSendStatusEmail) {
+      try {
+        await this.cacheInvalidation.invalidateStockCache();
+      } catch (cacheErr) {
+        this.logger.warn(
+          `Failed to invalidate stock cache after order cancellation: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`,
+        );
+      }
     }
 
     // ✅ ADD ORDER STATUS EMAIL TO QUEUE
@@ -1883,6 +1904,16 @@ export class OrdersService {
         items: true,
       },
     });
+
+    if (dto.items !== undefined) {
+      try {
+        await this.cacheInvalidation.invalidateStockCache();
+      } catch (cacheErr) {
+        this.logger.warn(
+          `Failed to invalidate stock cache after order edit: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`,
+        );
+      }
+    }
 
     return await this.mapOrderToResponse(updatedOrder, {
       includeCosting: true,

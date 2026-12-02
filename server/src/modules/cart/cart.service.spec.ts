@@ -167,6 +167,31 @@ describe('CartService', () => {
         'user@example.com',
         undefined,
       );
+      expect(mockRedis.set).not.toHaveBeenCalled();
+    });
+
+    it('should NOT write to shared cart cache when couponCode is provided with items', async () => {
+      mockPrisma.cartItem.findMany.mockResolvedValue([mockCartItem]);
+      mockPrisma.productVariant.findMany.mockResolvedValue([mockVariant]);
+      mockDiscounts.calculateDiscounts.mockResolvedValue({
+        totalDiscount: 200,
+        appliedDiscounts: [
+          {
+            discountId: 2,
+            name: 'VIP Coupon',
+            amount: 200,
+            type: 'fixed_amount',
+            value: 200,
+          },
+        ],
+      });
+
+      const result = await service.getCart(sessionId, 'VIP200');
+
+      expect(result.discount).toBe(200);
+      expect(result.finalPrice).toBe(800);
+      expect(mockRedis.get).not.toHaveBeenCalled();
+      expect(mockRedis.set).not.toHaveBeenCalled();
     });
   });
 

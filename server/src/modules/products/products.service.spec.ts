@@ -917,4 +917,46 @@ describe('ProductsService', () => {
       expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
   });
+
+  describe('findAll offset pagination cache keys', () => {
+    it('includes sortBy and sortOrder in list cache key', async () => {
+      mockRedisService.get.mockResolvedValue(null);
+      mockPrismaService.product.findMany.mockResolvedValue([]);
+      mockPrismaService.product.count.mockResolvedValue(0);
+
+      await service.findAll({
+        page: 2,
+        limit: 20,
+        sortBy: 'price',
+        sortOrder: 'asc',
+      });
+
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        'products:list:page:2:limit:20:sort:price:asc',
+      );
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'products:list:page:2:limit:20:sort:price:asc',
+        expect.any(String),
+        expect.any(Number),
+      );
+    });
+
+    it('includes sortBy and sortOrder in category cache key', async () => {
+      mockRedisService.get.mockResolvedValue(null);
+      mockPrismaService.product.findMany.mockResolvedValue([]);
+      mockPrismaService.product.count.mockResolvedValue(0);
+
+      await service.findAll({
+        categoryId: 5,
+        page: 1,
+        limit: 12,
+        sortBy: 'name',
+        sortOrder: 'desc',
+      });
+
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        'products:category:5:page:1:limit:12:sort:name:desc',
+      );
+    });
+  });
 });

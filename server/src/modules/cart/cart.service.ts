@@ -76,11 +76,13 @@ export class CartService {
         isFirstOrderDiscountAvailable: false,
         finalPrice: 0,
       };
-      await this.redis.set(
-        this.getCacheKey(sessionId),
-        JSON.stringify(response),
-        this.CART_TTL,
-      );
+      if (!couponCode) {
+        await this.redis.set(
+          this.getCacheKey(sessionId),
+          JSON.stringify(response),
+          this.CART_TTL,
+        );
+      }
       return response;
     }
 
@@ -168,11 +170,13 @@ export class CartService {
       finalPrice,
     };
 
-    await this.redis.set(
-      this.getCacheKey(sessionId),
-      JSON.stringify(response),
-      this.CART_TTL,
-    );
+    if (!couponCode) {
+      await this.redis.set(
+        this.getCacheKey(sessionId),
+        JSON.stringify(response),
+        this.CART_TTL,
+      );
+    }
 
     return response;
   }

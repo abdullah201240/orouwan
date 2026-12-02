@@ -1126,9 +1126,11 @@ export class ProductsService {
           const cachePage = page || 1;
           const cacheLimit = limit || 10;
           const cacheCategoryId = normalizedCategoryId || null;
+          const cacheSortBy = sortBy || 'createdAt';
+          const cacheSortOrder = sortOrder || 'desc';
           return cacheCategoryId
-            ? `${this.CACHE_KEY}category:${cacheCategoryId}:page:${cachePage}:limit:${cacheLimit}`
-            : `${this.CACHE_KEY}list:page:${cachePage}:limit:${cacheLimit}`;
+            ? `${this.CACHE_KEY}category:${cacheCategoryId}:page:${cachePage}:limit:${cacheLimit}:sort:${cacheSortBy}:${cacheSortOrder}`
+            : `${this.CACHE_KEY}list:page:${cachePage}:limit:${cacheLimit}:sort:${cacheSortBy}:${cacheSortOrder}`;
         })();
 
     const cached = bypassCache ? null : await this.redis.get(cacheKey);
@@ -2278,7 +2280,7 @@ export class ProductsService {
       }),
       // Active colors
       this.prisma.color.findMany({
-        where: { status: 'active' },
+        where: { status: 'active', deletedAt: null },
         select: {
           id: true,
           name: true,

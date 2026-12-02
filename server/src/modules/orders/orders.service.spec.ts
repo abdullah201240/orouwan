@@ -11,6 +11,7 @@ import { DiscountsService } from '../discounts/discounts.service';
 import { ShippingSettingsService } from '../shipping-settings/shipping-settings.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FacebookCapiService } from '../facebook-capi/facebook-capi.service';
+import { CacheInvalidationService } from '../cache-invalidation/cache-invalidation.service';
 
 describe('OrdersService', () => {
   let service: OrdersService;
@@ -149,6 +150,14 @@ describe('OrdersService', () => {
         { provide: 'BullQueue_email-queue', useValue: mockEmailQueue },
         { provide: NotificationsService, useValue: mockNotifications },
         { provide: FacebookCapiService, useValue: mockFacebookCapi },
+        {
+          provide: CacheInvalidationService,
+          useValue: {
+            invalidateStockCache: jest.fn().mockResolvedValue(undefined),
+            invalidateProductCache: jest.fn().mockResolvedValue(undefined),
+            invalidateDiscountCache: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 

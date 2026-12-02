@@ -19,20 +19,30 @@ import { FastifyRequest } from 'fastify';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CreateDiscountDto } from './dto/create-discount.dto';
 import { UpdateDiscountDto } from './dto/update-discount.dto';
+import { CacheInvalidationService } from '../cache-invalidation/cache-invalidation.service';
 
 @Controller('discounts')
 export class DiscountsController {
   constructor(
     private readonly discountsService: DiscountsService,
     private readonly prisma: PrismaService,
+    private readonly cacheInvalidation: CacheInvalidationService,
   ) {}
+
+  private async safeInvalidateDiscountCache(): Promise<void> {
+    try {
+      await this.cacheInvalidation.invalidateDiscountCache();
+    } catch {
+      // Non-blocking: cache invalidation failure must never fail discount mutations
+    }
+  }
 
   @Post()
   @UseGuards(JwtAuthGuard)
   async create(@Body() data: CreateDiscountDto) {
     const { productIds, categoryIds, tiers, ...rest } = data;
 
-    return this.prisma.discount.create({
+    const discount = await this.prisma.discount.create({
       data: {
         ...rest,
         tiers:
@@ -58,6 +68,9 @@ export class DiscountsController {
           : undefined,
       },
     });
+
+    await this.safeInvalidateDiscountCache();
+    return discount;
   }
 
   @Get()
@@ -110,7 +123,7 @@ export class DiscountsController {
       categories?: unknown;
     };
 
-    return this.prisma.discount.update({
+    const discount = await this.prisma.discount.update({
       where: { id },
       data: {
         ...rest,
@@ -137,14 +150,19 @@ export class DiscountsController {
           : undefined,
       },
     });
+
+    await this.safeInvalidateDiscountCache();
+    return discount;
   }
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard)
   async remove(@Param('id', ParseIntPipe) id: number) {
-    return this.prisma.discount.delete({
+    const discount = await this.prisma.discount.delete({
       where: { id },
     });
+    await this.safeInvalidateDiscountCache();
+    return discount;
   }
 
   @Post(':id/upload-image')
