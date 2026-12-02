@@ -255,6 +255,7 @@ model InventoryItem {
   @@index([variantId])
   @@index([sku])
   @@index([barcode])
+  @@index([stock])
 }
 
 model StockMovement {
@@ -343,6 +344,7 @@ model CartItem {
 
   @@index([sessionId])
   @@index([variantId])
+  @@index([sessionId, deletedAt])
 }
 
 // ===== Better Auth models — DO NOT CHANGE =====
@@ -469,6 +471,9 @@ model Order {
   @@index([status])
   @@index([orderNumber])
   @@index([customerEmail])
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([customerPhone])
 }
 
 model OrderItem {
@@ -633,6 +638,7 @@ model Notification {
 
   @@index([isRead])
   @@index([createdAt])
+  @@index([deletedAt, isRead, createdAt])
 }
 
 model OrderCosting {

@@ -2,24 +2,15 @@ import 'dotenv/config';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { PrismaClient } from '../../generated/prisma/client';
-import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { getSharedPgPool } from '../config/pg-pool';
 
 // Use a singleton pattern to prevent multiple PrismaClient instances
 let prismaInstance: PrismaClient | null = null;
 
 export function getPrismaForAuth(): PrismaClient {
   if (!prismaInstance) {
-    const pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      max: parseInt(process.env.DB_POOL_MAX || '20', 10),
-    });
-
-    pool.on('error', (err) => {
-      console.error('Unexpected database pool error in Auth:', err.stack);
-    });
-
-    const adapter = new PrismaPg(pool);
+    const adapter = new PrismaPg(getSharedPgPool());
     prismaInstance = new PrismaClient({ adapter });
   }
 
