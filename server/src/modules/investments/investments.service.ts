@@ -50,7 +50,7 @@ export class InvestmentsService {
     const totalAmount = investments.reduce((sum, item) => sum + Number(item.amount), 0);
 
     return {
-      investments: investments.map(this.mapInvestment),
+      investments: investments.map((item) => this.mapInvestment(item)),
       totalAmount,
       count: investments.length,
     };

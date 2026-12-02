@@ -189,7 +189,7 @@ async function bootstrap() {
           const messages: string[] = [];
           for (const err of errs) {
             if (err.constraints) {
-              messages.push(...(Object.values(err.constraints) as string[]));
+              messages.push(...Object.values<string>(err.constraints));
             }
             if (err.children && err.children.length > 0) {
               messages.push(...extractMessages(err.children));

@@ -50,7 +50,7 @@ export class CostingsService {
     const totalAmount = costings.reduce((sum, item) => sum + Number(item.amount), 0);
 
     return {
-      costings: costings.map(this.mapCosting),
+      costings: costings.map((item) => this.mapCosting(item)),
       totalAmount,
       count: costings.length,
     };

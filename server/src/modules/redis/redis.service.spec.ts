@@ -47,8 +47,8 @@ describe('RedisService', () => {
     it('batches client.del calls in chunks of 500 for >500 keys', async () => {
       const keys = Array.from({ length: 1250 }, (_, i) => `products:key:${i}`);
       mockClient.scan.mockResolvedValue(['0', keys]);
-      mockClient.del.mockImplementation(
-        async (...chunk: string[]) => chunk.length,
+      mockClient.del.mockImplementation((...chunk: string[]) =>
+        Promise.resolve(chunk.length),
       );
 
       const deleted = await service.delByPattern('products:*');

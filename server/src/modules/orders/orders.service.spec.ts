@@ -761,6 +761,136 @@ describe('OrdersService', () => {
     });
   });
 
+  describe('createOrder (core checkout flow & stock validation)', () => {
+    const checkoutDto = {
+      customerName: 'Jane Doe',
+      customerEmail: 'jane@example.com',
+      customerPhone: '01711111111',
+      shippingAddress: { address: 'Gulshan, Dhaka', shippingZone: 'dhaka' },
+      paymentMethod: 'cod' as const,
+      couponCode: 'SAVE200',
+      items: [{ variantId: 10, size: 'M', quantity: 2 }],
+    };
+
+    const mockVariant = {
+      id: 10,
+      productId: 100,
+      product: { id: 100, name: 'T-Shirt', price: 1000, categoryId: 1 },
+      color: { name: 'Red' },
+      inventory: [{ id: 1, variantId: 10, size: 'M', sku: 'TSH-RED-M', stock: 10 }],
+      images: [{ imageUrl: '/img.jpg' }],
+    };
+
+    it('should calculate subtotal, apply discount and shipping, decrement stock, and omit costing from customer response', async () => {
+      mockRedis.incr.mockResolvedValue(42);
+      mockPrisma.productVariant.findMany.mockResolvedValue([mockVariant]);
+      mockDiscounts.calculateDiscounts.mockResolvedValue({
+        totalDiscount: 200,
+        appliedDiscounts: [
+          { discountId: 7, name: 'SAVE200', type: 'fixed', amount: 200 },
+        ],
+      });
+      mockShippingSettings.calculateShippingCost.mockResolvedValue(80);
+
+      const createdOrder = {
+        ...mockOrder,
+        id: 42,
+        orderNumber: 'ORUWAN-10042',
+        subtotal: 2000,
+        discount: 200,
+        shippingCost: 80,
+        total: 1880,
+      };
+      const txOrderCreate = jest.fn().mockResolvedValue(createdOrder);
+      const txDiscountUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txInventoryUpdate = jest.fn().mockResolvedValue({ id: 1, stock: 8 });
+      const txStockMovementCreate = jest.fn();
+
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          order: { create: txOrderCreate },
+          discount: {
+            updateMany: txDiscountUpdateMany,
+            fields: { usageLimit: 'usageLimit' },
+          },
+          cartItem: { updateMany: jest.fn() },
+          inventoryItem: {
+            findFirst: jest
+              .fn()
+              .mockResolvedValue({ id: 1, sku: 'TSH-RED-M', stock: 10 }),
+            update: txInventoryUpdate,
+          },
+          stockMovement: { create: txStockMovementCreate },
+        }),
+      );
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.createOrder(checkoutDto, 'sess-happy');
+
+      // Shipping is calculated on discounted subtotal (2000 - 200 = 1800)
+      expect(mockShippingSettings.calculateShippingCost).toHaveBeenCalledWith(
+        'dhaka',
+        1800,
+        'jane@example.com',
+        undefined,
+        undefined,
+        '01711111111',
+      );
+      // Order persisted with computed subtotal, discount, shippingCost, total
+      expect(txOrderCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            subtotal: 2000,
+            discount: 200,
+            shippingCost: 80,
+            total: 1880,
+          }),
+        }),
+      );
+      // Atomic stock decrement
+      expect(txInventoryUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { decrement: 2 } },
+      });
+      expect(txStockMovementCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            stockId: 1,
+            movementType: 'OUT',
+            quantity: 2,
+            previousQuantity: 10,
+            newQuantity: 8,
+          }),
+        }),
+      );
+      // Customer response includes totals and omits internal costing
+      expect(result.subtotal).toBe(2000);
+      expect(result.discount).toBe(200);
+      expect(result.shippingCost).toBe(80);
+      expect(result.total).toBe(1880);
+      expect('costing' in result).toBe(false);
+      expect(mockPrisma.orderCosting.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('should reject when requested quantity exceeds available inventory', async () => {
+      mockPrisma.productVariant.findMany.mockResolvedValue([
+        {
+          ...mockVariant,
+          inventory: [
+            { id: 1, variantId: 10, size: 'M', sku: 'TSH-RED-M', stock: 1 },
+          ],
+        },
+      ]);
+
+      await expect(
+        service.createOrder(checkoutDto, 'sess-oos'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe('editOrder (atomic inventory updates)', () => {
     it('should use atomic increment/decrement on inventoryItem.stock for confirmed orders', async () => {
       const confirmedOrder = { ...mockOrder, status: 'confirmed' };
@@ -788,17 +918,19 @@ describe('OrdersService', () => {
       mockPrisma.orderItem.findMany.mockResolvedValue([
         { ...mockOrder.items[0], quantity: 5, totalPrice: 5000 },
       ]);
+      mockShippingSettings.calculateShippingCost.mockResolvedValue(80);
       mockPrisma.order.update.mockResolvedValue({
         ...confirmedOrder,
         subtotal: 5000,
+        shippingCost: 80,
         total: 5080,
       });
       mockPrisma.product.findMany.mockResolvedValue([]);
       mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
 
-      await service.editOrder(1, {
+      const result = await service.editOrder(1, {
         items: [{ variantId: 10, size: 'M', quantity: 5 }],
-      } as any);
+      });
 
       // Quantity changed from 2 -> 5 (delta +3 => OUT 3)
       expect(txInventoryUpdate).toHaveBeenCalledWith({
@@ -815,6 +947,95 @@ describe('OrdersService', () => {
           }),
         }),
       );
+      expect(mockPrisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1 },
+          data: expect.objectContaining({
+            subtotal: 5000,
+            shippingCost: 80,
+            total: 5080,
+          }),
+        }),
+      );
+      expect(result.subtotal).toBe(5000);
+      expect(result.total).toBe(5080);
+    });
+
+    it('should atomically increment stock when item quantity decreases and recalculate totals', async () => {
+      const confirmedOrder = {
+        ...mockOrder,
+        status: 'confirmed',
+        subtotal: 3000,
+        shippingCost: 80,
+        total: 3080,
+        items: [{ ...mockOrder.items[0], quantity: 3, totalPrice: 3000 }],
+      };
+      mockPrisma.order.findUnique.mockResolvedValue(confirmedOrder);
+      mockPrisma.productVariant.findMany.mockResolvedValue([
+        {
+          id: 10,
+          productId: 100,
+          product: { id: 100, name: 'T-Shirt', price: 1000, categoryId: 1 },
+          color: { name: 'Red' },
+          inventory: [{ id: 1, variantId: 10, size: 'M', sku: 'TSH-RED-M', stock: 47 }],
+          images: [{ imageUrl: '/img.jpg' }],
+        },
+      ]);
+
+      const txInventoryUpdate = jest.fn().mockResolvedValue({ id: 1, stock: 49 });
+      const txStockMovementCreate = jest.fn();
+      mockPrisma.$transaction.mockImplementation((fn: any) =>
+        fn({
+          inventoryItem: { update: txInventoryUpdate },
+          stockMovement: { create: txStockMovementCreate },
+          orderItem: { deleteMany: jest.fn(), createMany: jest.fn() },
+        }),
+      );
+      mockPrisma.orderItem.findMany.mockResolvedValue([
+        { ...mockOrder.items[0], quantity: 1, totalPrice: 1000 },
+      ]);
+      mockShippingSettings.calculateShippingCost.mockResolvedValue(120);
+      mockPrisma.order.update.mockResolvedValue({
+        ...confirmedOrder,
+        subtotal: 1000,
+        shippingCost: 120,
+        total: 1120,
+      });
+      mockPrisma.product.findMany.mockResolvedValue([]);
+      mockPrisma.inventoryItem.findMany.mockResolvedValue([]);
+
+      const result = await service.editOrder(1, {
+        items: [{ variantId: 10, size: 'M', quantity: 1 }],
+      });
+
+      // Quantity changed from 3 -> 1 (delta -2 => IN 2)
+      expect(txInventoryUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { stock: { increment: 2 } },
+      });
+      expect(txStockMovementCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            movementType: 'IN',
+            quantity: 2,
+            previousQuantity: 47,
+            newQuantity: 49,
+          }),
+        }),
+      );
+      expect(mockPrisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1 },
+          data: expect.objectContaining({
+            subtotal: 1000,
+            shippingCost: 120,
+            total: 1120,
+          }),
+        }),
+      );
+      expect(result.subtotal).toBe(1000);
+      expect(result.shippingCost).toBe(120);
+      expect(result.total).toBe(1120);
     });
   });
 
