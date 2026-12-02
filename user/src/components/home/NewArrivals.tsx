@@ -32,7 +32,7 @@ export default function NewArrivals({ products, discounts = [] }: NewArrivalsPro
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-4 gap-px gap-y-8 md:gap-y-8">
-          {cardData.map((card, index) => (
+          {cardData.map((card) => (
             <ProductCard
               key={card.variantId}
               id={card.slug}
@@ -45,7 +45,6 @@ export default function NewArrivals({ products, discounts = [] }: NewArrivalsPro
               soldOut={card.soldOut}
               sizes={card.sizes || []}
               sizeStock={card.sizeStock || {}}
-              priority={index < 4}
               discountedPrice={card.discountedPrice}
               discountValue={card.discountValue}
               discountType={card.discountType}

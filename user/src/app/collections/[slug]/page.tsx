@@ -47,7 +47,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001';
+  const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com';
 
   // Handle virtual slugs (all, new-arrivals)
   if (slug === "all") {
@@ -75,7 +75,7 @@ export async function generateMetadata({
       const discount = bffData.discounts.find((d: Discount) => String(d.id) === discountId);
       
       if (discount) {
-        const discountTitle = `${discount.name} | Orouwan`;
+        const discountTitle = discount.name;
         const discountDescription = discount.description || `Shop products with ${discount.name} discount at Orouwan.`;
         const ogImageUrl = `${SITE_URL}/og-image.png`;
 
@@ -111,7 +111,7 @@ export async function generateMetadata({
     } catch {
       // Discount metadata failed - will fallback to category metadata
     }
-    return { title: "Discount Not Found | Orouwan" };
+    return { title: "Discount Not Found" };
   }
 
   try {
@@ -119,7 +119,7 @@ export async function generateMetadata({
     const category = response.data.find((c) => c.slug === slug);
 
     if (!category) {
-      return { title: "Collection Not Found | Orouwan" };
+      return { title: "Collection Not Found" };
     }
 
     return generateCollectionMetadata(
@@ -293,7 +293,7 @@ export default async function CollectionPage({
               generateItemListSchema({
                 name: category?.name || 'Product Collection',
                 description: category?.description || `Browse our ${category?.name?.toLowerCase() || 'product'} collection`,
-                url: `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'}/collections/${slug}`,
+                url: `${process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com'}/collections/${slug}`,
                 numberOfItems: totalVariantCount,
                 items: displayProducts.slice(0, 20).map((product, index) => {
                   // Get first variant for display
@@ -304,7 +304,7 @@ export default async function CollectionPage({
                   return {
                     position: index + 1,
                     name: product.name,
-                    url: `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'}/products/${product.slug}`,
+                    url: `${process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com'}/products/${product.slug}`,
                     image: firstImage,
                     images: firstVariant?.images?.map(img => img.imageUrl).filter(Boolean) || [],
                     price: product.price,
@@ -329,8 +329,8 @@ export default async function CollectionPage({
         dangerouslySetInnerHTML={{
           __html: JSON.stringify(
             generateBreadcrumbSchema([
-              { name: 'Home', url: process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001' },
-              { name: category?.name || 'All Collections', url: `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'}/collections/${slug}` },
+              { name: 'Home', url: process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com' },
+              { name: category?.name || 'All Collections', url: `${process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com'}/collections/${slug}` },
             ])
           ).replace(/</g, '\\u003c'),
         }}

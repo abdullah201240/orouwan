@@ -2,13 +2,17 @@
 
 import { useState } from "react";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Swiper, SwiperSlide } from "swiper/react";
 import { Navigation, Pagination } from "swiper/modules";
 import "swiper/css";
 
-import ImageLightbox from "./ImageLightbox";
-import MobileImageLightbox from "./MobileImageLightbox";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+
+const ImageLightbox = dynamic(() => import("./ImageLightbox"), { ssr: false });
+const MobileImageLightbox = dynamic(() => import("./MobileImageLightbox"), {
+  ssr: false,
+});
 
 interface ProductGalleryProps {
   images: string[];
@@ -106,7 +110,7 @@ export default function ProductGallery({
                     sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 40vw"
                     className="object-cover w-full h-full hover:opacity-95 transition-opacity"
                     priority={index === 0}
-                    quality={80}
+                    quality={85}
                     fetchPriority={index === 0 ? "high" : undefined}
                   />
                 </div>
@@ -170,7 +174,7 @@ export default function ProductGallery({
                   fill
                   className="object-cover w-full h-full hover:opacity-90 transition-opacity"
                   sizes="100vw"
-                  quality={80}
+                  quality={85}
                   priority={index === 0}
                   fetchPriority={index === 0 ? "high" : undefined}
                 />
@@ -206,25 +210,29 @@ export default function ProductGallery({
         })}
       </div>
 
-      {/* ── Desktop Image Lightbox ── */}
-      <div className="hidden md:block">
-        <ImageLightbox
-          images={images}
-          initialIndex={lightboxIndex}
-          isOpen={lightboxOpen}
-          onClose={() => setLightboxOpen(false)}
-        />
-      </div>
+      {lightboxOpen && (
+        <>
+          {/* ── Desktop Image Lightbox ── */}
+          <div className="hidden md:block">
+            <ImageLightbox
+              images={images}
+              initialIndex={lightboxIndex}
+              isOpen={lightboxOpen}
+              onClose={() => setLightboxOpen(false)}
+            />
+          </div>
 
-      {/* ── Mobile Image Lightbox ── */}
-      <div className="block md:hidden">
-        <MobileImageLightbox
-          images={images}
-          initialIndex={lightboxIndex}
-          isOpen={lightboxOpen}
-          onClose={() => setLightboxOpen(false)}
-        />
-      </div>
+          {/* ── Mobile Image Lightbox ── */}
+          <div className="block md:hidden">
+            <MobileImageLightbox
+              images={images}
+              initialIndex={lightboxIndex}
+              isOpen={lightboxOpen}
+              onClose={() => setLightboxOpen(false)}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 }

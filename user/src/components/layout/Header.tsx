@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import dynamic from "next/dynamic";
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Search, User, Menu, X, ChevronRight } from "lucide-react";
 import clsx from "clsx";
@@ -147,29 +147,30 @@ export default function Header({
   const [searchIndexLoaded, setSearchIndexLoaded] = useState(false);
 
   // Prefetch search index for instant results
-  useEffect(() => {
-    async function fetchIndex() {
-      if (globalSearchIndex) {
-        setSearchIndexLoaded(true);
-        return;
-      }
-      if (!globalSearchIndexPromise) {
-        globalSearchIndexPromise = getSearchIndex();
-      }
-      try {
-        globalSearchIndex = await globalSearchIndexPromise;
-        setSearchIndexLoaded(true);
-      } catch {
-        // Search index failed to load - search will be unavailable
-        globalSearchIndex = { products: [], categories: [] };
-        setSearchIndexLoaded(true);
-      }
+  const fetchIndex = useCallback(async () => {
+    if (globalSearchIndex) {
+      setSearchIndexLoaded(true);
+      return;
     }
-    // Only fetch when user hovers search or opens mobile search to save initial load
+    if (!globalSearchIndexPromise) {
+      globalSearchIndexPromise = getSearchIndex();
+    }
+    try {
+      globalSearchIndex = await globalSearchIndexPromise;
+      setSearchIndexLoaded(true);
+    } catch {
+      // Search index failed to load - search will be unavailable
+      globalSearchIndex = { products: [], categories: [] };
+      setSearchIndexLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Only fetch when user opens mobile search to save initial load
     if (searchOpen) {
       fetchIndex();
     }
-  }, [searchOpen]);
+  }, [searchOpen, fetchIndex]);
 
   // Live filter function - computed during render with useMemo
   const liveResults = useMemo(() => {
@@ -284,13 +285,18 @@ export default function Header({
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", handleScroll);
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // Lock body scroll when mobile menu is open
+  // Lock body scroll only when mobile menu or mobile search is open on < lg viewports
   useEffect(() => {
-    document.body.style.overflow = mobileMenuOpen || searchOpen ? "hidden" : "";
+    const isMobileViewport = typeof window !== "undefined" && window.innerWidth < 1024;
+    if ((mobileMenuOpen || searchOpen) && isMobileViewport) {
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "";
+    }
     return () => {
       document.body.style.overflow = "";
     };
@@ -479,17 +485,26 @@ export default function Header({
               </div>
 
               {/* Search – desktop dropdown / mobile overlay trigger */}
-              <div className="group/search flex items-center">
+              <div
+                className="group/search flex items-center"
+                onMouseEnter={fetchIndex}
+                onFocus={fetchIndex}
+              >
                 <button
                   className="group-hover:text-black hover:text-primary! transition-colors py-4 lg:py-4 p-2 active:scale-90"
                   aria-label="Search"
-                  onClick={() => setSearchOpen(true)}
+                  onClick={() => {
+                    fetchIndex();
+                    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                      setSearchOpen(true);
+                    }
+                  }}
                 >
                   <Search size={22} strokeWidth={1.5} />
                 </button>
 
                 {/* Desktop search dropdown */}
-                <div className="hidden lg:flex absolute top-full left-0 w-full bg-white opacity-0 invisible group-hover/search:opacity-100 group-hover/search:visible transition-all duration-300 border-t border-gray-100 cursor-auto">
+                <div className="hidden lg:flex absolute top-full left-0 w-full bg-white opacity-0 invisible group-hover/search:opacity-100 group-hover/search:visible group-focus-within/search:opacity-100 group-focus-within/search:visible transition-all duration-300 border-t border-gray-100 cursor-auto">
                   <div className="px-8 py-12 w-full flex flex-col items-center">
                     <form
                       onSubmit={handleDesktopSearch}

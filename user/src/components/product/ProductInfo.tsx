@@ -4,7 +4,6 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import { useCart } from "@/lib/cart-context";
 import { useRouter } from "next/navigation";
 import DOMPurify from "isomorphic-dompurify";
-import { trackAddToCart } from "@/components/seo/DataLayer";
 import { getSizeChartByCategory, getSizeChartById, type SizeChart } from "@/services/sizes.service";
 import TieredDiscountProgress from "@/components/product/TieredDiscountProgress";
 
@@ -110,7 +109,7 @@ export default function ProductInfo({
   const sizeRef = useRef<HTMLDivElement>(null);
   const mainAtcRef = useRef<HTMLDivElement>(null);
 
-  const { addItem, setCartOpen } = useCart();
+  const { addItem } = useCart();
   const router = useRouter();
   const sanitize = useMemo(() => buildSanitize(), []);
 
@@ -204,18 +203,8 @@ export default function ProductInfo({
     if (isAdding) return;
     setIsAdding(true);
     try {
-      trackAddToCart({
-        item_id: String(product.variantId),
-        item_name: product.name,
-        price: discountedPrice,
-        quantity: 1,
-        item_category: product.collection,
-        item_variant: product.colorName
-          ? `${product.colorName} / ${selectedSize}`
-          : selectedSize,
-      });
       await addItem(product.variantId, 1, selectedSize);
-      // Cart drawer is opened by addItem on success
+      // Cart drawer is opened and add_to_cart is tracked by CartProvider.addItem on success
     } finally {
       setIsAdding(false);
     }
@@ -227,16 +216,6 @@ export default function ProductInfo({
     if (isAdding) return;
     setIsAdding(true);
     try {
-      trackAddToCart({
-        item_id: String(product.variantId),
-        item_name: product.name,
-        price: discountedPrice,
-        quantity: 1,
-        item_category: product.collection,
-        item_variant: product.colorName
-          ? `${product.colorName} / ${selectedSize}`
-          : selectedSize,
-      });
       const buyNowItem = {
         id: Number(product.variantId),
         variantId: Number(product.variantId),

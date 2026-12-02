@@ -162,7 +162,7 @@ export function generateProductMetadata(
   const cleanDesc = toPlainTextDescription(description) || `${productName} - Premium Home Decor by Orouwan`;
 
   const metadata = generatePageMetadata({
-    title: `${productName} | Orouwan Premium Home Decor`,
+    title: `${productName} – Premium Home Decor`,
     description: cleanDesc,
     canonicalPath: `/products/${slug}`,
     images,
@@ -233,7 +233,7 @@ export function generateCollectionMetadata(
   image?: string
 ): Metadata {
   return generatePageMetadata({
-    title: `${collectionName} Collection | Orouwan`,
+    title: `${collectionName} Collection`,
     description,
     canonicalPath: `/collections/${slug}`,
     images: image ? [image] : [],

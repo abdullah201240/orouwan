@@ -105,7 +105,6 @@ export default function PromotionalPopup() {
                 alt={popup.title}
                 fill
                 className="object-cover"
-                priority
               />
             </a>
           ) : (
@@ -115,7 +114,6 @@ export default function PromotionalPopup() {
                 alt={popup.title}
                 fill
                 className="object-cover"
-                priority
               />
             </div>
           )

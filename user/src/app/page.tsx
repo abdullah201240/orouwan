@@ -56,7 +56,7 @@ async function HomeContent() {
   const itemListSchema = newArrivalsProducts.length > 0 ? generateItemListSchema({
     name: 'New Arrivals',
     description: 'Check out our latest products and new arrivals',
-    url: `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'}/collections/new-arrivals`,
+    url: `${process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com'}/collections/new-arrivals`,
     numberOfItems: newArrivalsProducts.length,
     items: newArrivalsProducts.slice(0, 10).map((product: any, index: number) => {
       // Get first variant for display
@@ -67,7 +67,7 @@ async function HomeContent() {
       return {
         position: index + 1,
         name: product.name,
-        url: `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001'}/products/${product.slug}`,
+        url: `${process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com'}/products/${product.slug}`,
         image: firstImage,
         images: firstVariant?.images?.map((img: any) => img.imageUrl).filter(Boolean) || [],
         price: product.price,

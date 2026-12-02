@@ -1,6 +1,6 @@
 import { MetadataRoute } from 'next';
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001';
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com';
 
 export default function robots(): MetadataRoute.Robots {
   return {

@@ -4,8 +4,7 @@ import { Cormorant_Garamond, Inter } from "next/font/google";
 import "./globals.css";
 import { cn } from "@/lib/utils";
 import { CartProvider } from "@/lib/cart-context";
-import PromotionalPopup from "@/components/common/PromotionalPopup";
-import FirstOrderPopup from "@/components/common/FirstOrderPopup";
+import DeferredGlobalWidgets from "@/components/layout/DeferredGlobalWidgets";
 import DataLayer from "@/components/seo/DataLayer";
 import ErrorBoundary from "@/components/common/ErrorBoundary";
 import { generateOrganizationSchema, generateWebsiteSchema } from "@/lib/seo-schema";
@@ -13,7 +12,6 @@ import { ConsentProvider } from "@/context/CookieConsentContext";
 import CookieConsentBanner from "@/components/common/CookieConsentBanner";
 import VercelAnalytics from "@/components/common/VercelAnalytics";
 import Script from "next/script";
-import GoogleOneTap from "@/components/common/GoogleOneTap";
 import MetaPixel from "@/components/seo/MetaPixel";
 
 const cormorant = Cormorant_Garamond({
@@ -126,8 +124,6 @@ export const viewport: Viewport = {
   minimumScale: 1,
 };
 
-import LiveChat from "@/components/common/LiveChat";
-
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -150,7 +146,7 @@ export default function RootLayout({
             __html: JSON.stringify(
               generateOrganizationSchema({
                 name: 'Orouwan',
-                url: process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001',
+                url: process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com',
                 logo: `${process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com'}/logo.png`,
                 description: 'Exceptional Bangladeshi textiles, blending artisanal heritage with refined comfort for your curated living space.',
                 sameAs: [
@@ -165,7 +161,7 @@ export default function RootLayout({
           type="application/ld+json"
           dangerouslySetInnerHTML={{
             __html: JSON.stringify(
-              generateWebsiteSchema(process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001')
+              generateWebsiteSchema(process.env.NEXT_PUBLIC_SITE_URL || 'https://orouwan.com')
             ),
           }}
         />
@@ -244,10 +240,7 @@ export default function RootLayout({
             <DataLayer />
             <CartProvider>
               {children}
-              <PromotionalPopup />
-              <FirstOrderPopup />
-              <LiveChat />
-              <GoogleOneTap />
+              <DeferredGlobalWidgets />
             </CartProvider>
             <CookieConsentBanner />
             <VercelAnalytics />

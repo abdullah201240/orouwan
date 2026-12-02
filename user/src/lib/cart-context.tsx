@@ -9,6 +9,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
 } from "react";
 import {
   getCart,
@@ -89,13 +90,19 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   // Get user session to sync cart across devices
   const { data: session } = useSession();
 
-  // Fetch cart once on mount and when user logs in (session changes)
-  // Use ref to track mounted state and prevent unnecessary fetches
-  const loadCartRef = React.useRef(false);
+  // Fetch cart once on mount and whenever auth state (session?.user?.id) changes
+  // Track last loaded user ID (null = never loaded, undefined = guest, string = logged-in user)
+  const lastLoadedUserIdRef = React.useRef<string | undefined | null>(null);
 
   useEffect(() => {
-    // Prevent multiple fetches in same render cycle
-    if (loadCartRef.current && isLoading === false && items.length > 0) return;
+    const currentUserId = session?.user?.id;
+    // Skip redundant reload if we already loaded for this exact auth state
+    if (
+      lastLoadedUserIdRef.current !== null &&
+      lastLoadedUserIdRef.current === currentUserId
+    ) {
+      return;
+    }
 
     const loadCart = async () => {
       try {
@@ -103,8 +110,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         const guestSid = getCookie("cart_session_id") || localStorage.getItem("cart_session_id");
 
         // If user is logged in, use their user ID as the cart session ID
-        if (session?.user?.id) {
-          const userSid = session.user.id;
+        if (currentUserId) {
+          const userSid = currentUserId;
 
           // Check if we need to merge a guest cart
           if (guestSid && guestSid.startsWith("session-") && guestSid !== userSid) {
@@ -142,37 +149,48 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setAppliedDiscounts(cart.appliedDiscounts || []);
         setFinalPrice(cart.finalPrice);
         setIsLoading(false);
-        loadCartRef.current = true;
-        
-        // Track view_cart event when cart is loaded
-        if (cart.items.length > 0) {
-          pushToDataLayer({
-            event: 'view_cart',
-            ecommerce: {
-              currency: 'BDT',
-              value: cart.finalPrice,
-              items: cart.items.map(item => ({
-                item_id: String(item.variantId) || item.sku,
-                item_name: item.productName,
-                price: item.price,
-                quantity: item.quantity,
-                item_brand: 'Orouwan',
-                item_variant: item.variantName ? `${item.variantName} / ${item.size}` : item.size,
-                item_category: item.categoryName || item.categoryId || '',
-              })),
-            },
-          });
-        }
+        lastLoadedUserIdRef.current = currentUserId;
       } catch {
         setIsLoading(false);
       }
     };
 
     loadCart();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.user?.id]);
 
+  // Fire GTM view_cart only when the user actually opens the cart drawer
+  const wasCartOpenRef = React.useRef(false);
+  useEffect(() => {
+    if (isCartOpen && !wasCartOpenRef.current && items.length > 0) {
+      pushToDataLayer({
+        event: 'view_cart',
+        ecommerce: {
+          currency: 'BDT',
+          value: finalPrice,
+          items: items.map(item => ({
+            item_id: String(item.variantId) || item.sku,
+            item_name: item.productName,
+            price: item.price,
+            quantity: item.quantity,
+            item_brand: 'Orouwan',
+            item_variant: item.variantName ? `${item.variantName} / ${item.size}` : item.size,
+            item_category: item.categoryName || item.categoryId || '',
+          })),
+        },
+      });
+    }
+    wasCartOpenRef.current = isCartOpen;
+  }, [isCartOpen, items, finalPrice]);
+
   const pendingUpdatesRef = React.useRef<Record<number, NodeJS.Timeout>>({});
+
+  // Clean up any pending debounced quantity update timers on unmount
+  useEffect(() => {
+    const timers = pendingUpdatesRef.current;
+    return () => {
+      Object.values(timers).forEach(clearTimeout);
+    };
+  }, []);
 
   // Expose a stable refresh function for manual cart updates
   const refreshCart = useCallback(async (couponCode?: string, email?: string) => {
@@ -427,28 +445,48 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
 
+  const contextValue = useMemo(
+    () => ({
+      items,
+      addItem,
+      removeItem,
+      updateQuantity,
+      clearCart: clearCartHandler,
+      totalItems,
+      totalPrice,
+      discount,
+      appliedDiscounts,
+      finalPrice,
+      sessionId,
+      isLoading,
+      isRefreshing,
+      refreshCart,
+      isCartOpen,
+      setCartOpen: setIsCartOpen,
+      error,
+    }),
+    [
+      items,
+      addItem,
+      removeItem,
+      updateQuantity,
+      clearCartHandler,
+      totalItems,
+      totalPrice,
+      discount,
+      appliedDiscounts,
+      finalPrice,
+      sessionId,
+      isLoading,
+      isRefreshing,
+      refreshCart,
+      isCartOpen,
+      error,
+    ],
+  );
+
   return (
-    <CartContext.Provider
-      value={{
-        items,
-        addItem,
-        removeItem,
-        updateQuantity,
-        clearCart: clearCartHandler,
-        totalItems,
-        totalPrice,
-        discount,
-        appliedDiscounts,
-        finalPrice,
-        sessionId,
-        isLoading,
-        isRefreshing,
-        refreshCart,
-        isCartOpen,
-        setCartOpen: setIsCartOpen,
-        error,
-      }}
-    >
+    <CartContext.Provider value={contextValue}>
       {children}
     </CartContext.Provider>
   );

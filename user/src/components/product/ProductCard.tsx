@@ -144,19 +144,20 @@ export default function ProductCard({
         )}
         
         {/* Tiered Discount Info - Simple Display */}
-        {tiers && tiers.length > 0 && (
-          <div className="mt-2 space-y-0.5 border-t border-zinc-50 pt-2">
-            {tiers
-              .sort((a, b) => a.min - b.min)
-              .map((tier) => (
+        {tiers && tiers.length > 0 && (() => {
+          const sortedTiers = [...tiers].sort((a, b) => a.min - b.min);
+          return (
+            <div className="mt-2 space-y-0.5 border-t border-zinc-50 pt-2">
+              {sortedTiers.map((tier) => (
                 <div key={tier.min} className="text-xs text-zinc-600">
                   <span className="font-medium">
-                    Buy {tier.min}{tier.min === tiers[tiers.length - 1].min && tiers.length > 1 ? '+' : ''} save {tier.value}%
+                    Buy {tier.min}{tier.min === sortedTiers[sortedTiers.length - 1].min && sortedTiers.length > 1 ? '+' : ''} save {tier.value}%
                   </span>
                 </div>
               ))}
-          </div>
-        )}
+            </div>
+          );
+        })()}
       </div>
     </Link>
   );
