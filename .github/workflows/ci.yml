@@ -23,6 +23,7 @@ jobs:
       - run: npm ci
       - run: npx prisma generate
       - run: npx tsc --noEmit
+      - run: npx eslint "{src,test}/**/*.ts" --rule 'prettier/prettier: off'
       - run: npm test
       - run: npm run build
 
