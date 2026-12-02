@@ -104,6 +104,7 @@ export default function PromotionalPopup() {
                 src={popup.image}
                 alt={popup.title}
                 fill
+                sizes="(max-width: 640px) 92vw, 512px"
                 className="object-cover"
               />
             </a>
@@ -113,6 +114,7 @@ export default function PromotionalPopup() {
                 src={popup.image}
                 alt={popup.title}
                 fill
+                sizes="(max-width: 640px) 92vw, 512px"
                 className="object-cover"
               />
             </div>

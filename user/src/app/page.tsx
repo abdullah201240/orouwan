@@ -40,7 +40,7 @@ export default async function Home() {
           <HomeContent />
         </Suspense>
       </main>
-      <Footer />
+      <Footer initialNavigation={navigationData} />
     </>
   );
 }

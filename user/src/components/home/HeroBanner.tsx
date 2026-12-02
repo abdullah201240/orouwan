@@ -25,6 +25,7 @@ export default function HeroBanner({ data }: HeroBannerProps) {
         fill
         className="object-cover"
         priority
+        fetchPriority="high"
         loading="eager"
         quality={85}
         sizes="100vw"

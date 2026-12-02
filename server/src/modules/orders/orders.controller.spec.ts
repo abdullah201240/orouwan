@@ -287,7 +287,13 @@ describe('OrdersController', () => {
     it('passes sessionId with parsed pagination', async () => {
       ordersService.getGuestOrders.mockResolvedValue({ orders: [] });
 
-      const result = await controller.getGuestOrders('session-abc', '3', '15');
+      await controller.getGuestOrders(
+        'session-abc',
+        '3',
+        '15',
+        { headers: {} } as never,
+        'session-abc',
+      );
 
       expect(ordersService.getGuestOrders).toHaveBeenCalledWith(
         'session-abc',
@@ -299,7 +305,13 @@ describe('OrdersController', () => {
     it('uses default pagination when not provided', async () => {
       ordersService.getGuestOrders.mockResolvedValue({ orders: [] });
 
-      await controller.getGuestOrders('session-abc');
+      await controller.getGuestOrders(
+        'session-abc',
+        undefined,
+        undefined,
+        { headers: {} } as never,
+        'session-abc',
+      );
 
       expect(ordersService.getGuestOrders).toHaveBeenCalledWith(
         'session-abc',

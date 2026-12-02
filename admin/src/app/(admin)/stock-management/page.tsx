@@ -94,33 +94,16 @@ export default function StockManagementPage() {
     setCurrentPage(1); // Reset to first page on filter change
   };
 
-  const handleDelete = async (stockId: string, productName: string) => {
+  const handleDelete = async (_stockId: string, productName: string) => {
     const isDark = document.documentElement.classList.contains('dark');
-    const result = await Swal.fire({
-      title: 'Are you sure?',
-      html: `Delete <strong>${productName}</strong> from stock? This action cannot be undone.`,
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonColor: '#dc2626',
-      cancelButtonColor: '#6b7280',
-      confirmButtonText: 'Yes, delete it',
-      cancelButtonText: 'Cancel',
+    await Swal.fire({
+      title: 'Action Not Supported',
+      html: `Stock records for <strong>${productName}</strong> cannot be deleted directly. Use <strong>Adjust Stock</strong> to set quantity to 0, or edit the product variant.`,
+      icon: 'info',
+      confirmButtonText: 'OK',
       background: isDark ? '#1a1a1a' : '#ffffff',
       color: isDark ? '#f5f5f5' : '#1a1a1a',
     });
-
-    if (result.isConfirmed) {
-      Swal.fire({
-        title: 'Deleted!',
-        text: `${productName} has been removed from stock`,
-        icon: 'success',
-        timer: 2000,
-        timerProgressBar: true,
-        showConfirmButton: false,
-        background: isDark ? '#1a1a1a' : '#ffffff',
-        color: isDark ? '#f5f5f5' : '#1a1a1a',
-      });
-    }
   };
 
   // Use stats from API if available, otherwise calculate from stockItems

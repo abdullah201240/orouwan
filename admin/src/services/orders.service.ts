@@ -96,6 +96,9 @@ export async function getOrders(
     if (paymentMethod && paymentMethod !== 'all') url += `&paymentMethod=${paymentMethod}`;
     
     const response = await apiClient.get<OrderListResponse>(url);
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to fetch orders' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {
@@ -112,6 +115,9 @@ export async function getOrderById(orderId: number | string): Promise<{
 }> {
   try {
     const response = await apiClient.get<OrderResponse>(`${PUBLIC_ORDERS_ENDPOINT}/${orderId}`);
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to fetch order' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {
@@ -132,6 +138,9 @@ export async function updateOrderStatus(
       status,
       cancelReason,
     });
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to update order status' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {
@@ -148,6 +157,9 @@ export async function getOrderStats(): Promise<{
 }> {
   try {
     const response = await apiClient.get<OrderStats>(`${ADMIN_ORDERS_ENDPOINT}/stats`);
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to fetch order stats' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {
@@ -167,6 +179,9 @@ export async function editOrder(
 ): Promise<{ data?: OrderResponse; error?: { message: string } }> {
   try {
     const response = await apiClient.patch<OrderResponse>(`${ADMIN_ORDERS_ENDPOINT}/${orderId}/edit`, data);
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to edit order' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {

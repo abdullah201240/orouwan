@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 
 const LiveChat = dynamic(() => import("@/components/common/LiveChat"), {
@@ -22,12 +23,31 @@ const GoogleOneTap = dynamic(
 );
 
 export default function DeferredGlobalWidgets() {
+  const [idleReady, setIdleReady] = useState(false);
+
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => setIdleReady(true), { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => setIdleReady(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   return (
     <>
-      <PromotionalPopup />
-      <FirstOrderPopup />
       <LiveChat />
-      <GoogleOneTap />
+      {idleReady && (
+        <>
+          <PromotionalPopup />
+          <FirstOrderPopup />
+          <GoogleOneTap />
+        </>
+      )}
     </>
   );
 }

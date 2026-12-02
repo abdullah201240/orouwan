@@ -10,7 +10,7 @@ import type {
   SearchIndexCategory,
 } from "@/services/products.service";
 import { transformProductsToCardData } from "@/lib/product-transformers";
-import type { Product } from "@/types";
+import type { Product, Discount } from "@/types";
 import Link from "next/link";
 import { trackSearch } from "@/components/seo/DataLayer";
 
@@ -24,7 +24,11 @@ let globalSearchIndexPromise: Promise<{
   categories: SearchIndexCategory[];
 }> | null = null;
 
-export default function SearchClient() {
+export default function SearchClient({
+  initialDiscounts = [],
+}: {
+  initialDiscounts?: Discount[];
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") || "";
@@ -107,9 +111,12 @@ export default function SearchClient() {
       ? [...matchedProductsRaw].sort((a, b) => Number(b.id) - Number(a.id))
       : matchedProductsRaw;
 
-    const cardData = transformProductsToCardData(sortedProducts as unknown as Product[]);
+    const cardData = transformProductsToCardData(
+      sortedProducts as unknown as Product[],
+      initialDiscounts as unknown as Parameters<typeof transformProductsToCardData>[1],
+    );
     return { products: cardData, categories: isNewArrivalQuery ? [] : matchedCategories };
-  }, [query, loading]);
+  }, [query, loading, initialDiscounts]);
 
   // Pre-fetch search index immediately when component mounts
   useEffect(() => {
@@ -126,6 +133,7 @@ export default function SearchClient() {
       try {
         globalSearchIndex = await globalSearchIndexPromise;
       } catch (err) {
+        globalSearchIndexPromise = null;
         console.error("[Search Debug] Failed to fetch search index:", err);
       } finally {
         setLoading(false);

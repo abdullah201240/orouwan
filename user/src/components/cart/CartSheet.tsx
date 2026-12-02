@@ -19,7 +19,6 @@ import { transformProductsToSingleCards } from "@/lib/product-transformers";
 import type { PaginatedResponse, Product } from "@/types";
 import CartTieredProgress from "@/components/cart/CartTieredProgress";
 import Price from "@/components/common/Price";
-import { trackRemoveFromCart } from "@/components/seo/DataLayer";
 
 interface SmartRecommendationCard {
   variantId: string;
@@ -187,6 +186,7 @@ export function CartSheet() {
 
         setSuggestions(suggestionsWithDiscountNames);
         setSuggestionsError(false);
+        suggestionsLoadedRef.current = true;
       } catch (err) {
         console.error("Failed to load smart recommendations:", err);
         setSuggestionsError(true);
@@ -194,10 +194,10 @@ export function CartSheet() {
       }
     }
 
-    if (isCartOpen) {
+    if (isCartOpen && !suggestionsLoadedRef.current) {
       fetchSuggestions();
     }
-  }, [isCartOpen, totalItems]);
+  }, [isCartOpen, items]);
 
   const cartVariantIds = new Set(items.map(item => String(item.variantId)));
   const cartSlugs = new Set(items.map(item => item.slug));
@@ -451,17 +451,8 @@ export function CartSheet() {
                         </div>
 
                         <button
-                          onClick={() => {
-                            trackRemoveFromCart({
-                              item_id: String(item.variantId),
-                              item_name: item.productName,
-                              price: item.price,
-                              quantity: item.quantity,
-                              item_category: item.categoryName || (item.categoryId ? String(item.categoryId) : undefined),
-                              item_variant: item.variantName ? `${item.variantName} / ${item.size}` : item.size,
-                            });
-                            removeItem(item.id);
-                          }}
+                          onClick={() => removeItem(item.id)}
+                          aria-label={`Remove ${item.productName}`}
                           className="p-1.5"
                         >
                           <Trash2 size={13} strokeWidth={1.5} className="text-zinc-400" />
@@ -815,17 +806,8 @@ export function CartSheet() {
                         </div>
 
                         <button
-                          onClick={() => {
-                            trackRemoveFromCart({
-                              item_id: String(item.variantId),
-                              item_name: item.productName,
-                              price: item.price,
-                              quantity: item.quantity,
-                              item_category: item.categoryName || (item.categoryId ? String(item.categoryId) : undefined),
-                              item_variant: item.variantName ? `${item.variantName} / ${item.size}` : item.size,
-                            });
-                            removeItem(item.id);
-                          }}
+                          onClick={() => removeItem(item.id)}
+                          aria-label={`Remove ${item.productName}`}
                           className="p-1.5 hover:bg-zinc-50 rounded transition-colors"
                         >
                           <Trash2 size={13} strokeWidth={1.5} className="text-zinc-400 hover:text-red-500 transition-colors" />

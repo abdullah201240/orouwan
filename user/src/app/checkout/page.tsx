@@ -77,7 +77,6 @@ export default function CheckoutPage() {
           const parsed = JSON.parse(buyNowData);
           setIsBuyNow(true);
           setBuyNowItem(parsed);
-          sessionStorage.removeItem("buyNowCheckout");
         } catch {
           setIsBuyNow(false);
         }
@@ -106,7 +105,7 @@ export default function CheckoutPage() {
         return false;
       }
 
-      if (product.price !== item.price) {
+      if (item.price > product.price) {
         setBuyNowItem((prev) => {
           if (!prev) return null;
           return { ...prev, price: product.price };
@@ -177,6 +176,7 @@ export default function CheckoutPage() {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const validEmail = emailRegex.test(email) ? email : undefined;
     const userId = session?.user?.id;
+    if (!validEmail && !userId) return;
     const timer = setTimeout(() => {
       getShippingSettings(validEmail, userId)
         .then(({ data }) => { if (data) setShippingSettings(data); })
@@ -502,7 +502,10 @@ export default function CheckoutPage() {
           sessionId || undefined
         );
         if (orderError) { setError(orderError.message || "Failed to place order"); return; }
-        if (data) router.push(`/orders/${data.id}/success`);
+        if (data) {
+          sessionStorage.removeItem("buyNowCheckout");
+          router.push(`/orders/${data.id}/success`);
+        }
       } else {
         const { data, error: orderError } = await createOrder(
           { items: items.map((item) => ({ variantId: item.variantId, quantity: item.quantity, size: item.size })), shippingAddress: { address: formData.address, apartment: formData.apartment, shippingZone: formData.shippingZone }, customerName: formData.fullName.trim(), customerEmail: emailToSend, customerPhone: normalizePhone(formData.phone), paymentMethod: formData.paymentMethod as "cod" | "online", couponCode: formData.couponCode.trim() || undefined },

@@ -30,15 +30,17 @@ export class EmailQueueProcessor extends WorkerHost {
 
     try {
       switch (name) {
-        case 'order-confirmation':
+        case 'order-confirmation': {
           this.logger.log(
             `📧 Processing order confirmation email for job ${job.id}`,
           );
-          await this.emailService.sendOrderConfirmation(
+          const sent = await this.emailService.sendOrderConfirmation(
             (data as { data: OrderEmailData }).data,
           );
+          if (!sent) throw new Error('Order confirmation email delivery failed');
           this.logger.log(`✅ Order confirmation email sent successfully`);
           break;
+        }
 
         case 'order-status': {
           const orderStatusData = data as {
@@ -48,41 +50,52 @@ export class EmailQueueProcessor extends WorkerHost {
           this.logger.log(
             `📧 Processing order status email: ${orderStatusData.status}`,
           );
-          await this.emailService.sendOrderStatusUpdate(
+          const sent = await this.emailService.sendOrderStatusUpdate(
             orderStatusData.data,
             orderStatusData.status,
           );
+          if (!sent) {
+            throw new Error(
+              `Order status email delivery failed: ${orderStatusData.status}`,
+            );
+          }
           this.logger.log(
             `✅ Order status email sent: ${orderStatusData.status}`,
           );
           break;
         }
 
-        case 'password-reset':
+        case 'password-reset': {
           this.logger.log(
             `📧 Processing password reset email for: ${data?.data?.email || 'unknown'}`,
           );
-          await this.emailService.sendPasswordReset(
+          const sent = await this.emailService.sendPasswordReset(
             (data as { data: PasswordResetEmailData }).data,
           );
+          if (!sent) throw new Error('Password reset email delivery failed');
           this.logger.log(`✅ Password reset email sent successfully`);
           break;
+        }
 
-        case 'employee-welcome':
+        case 'employee-welcome': {
           this.logger.log(`📧 Processing employee welcome email`);
-          await this.emailService.sendEmployeeWelcome(
+          const sent = await this.emailService.sendEmployeeWelcome(
             (data as { data: EmployeeWelcomeEmailData }).data,
           );
+          if (!sent) throw new Error('Employee welcome email delivery failed');
           this.logger.log(`✅ Employee welcome email sent`);
           break;
+        }
 
-        case 'abandoned-cart':
+        case 'abandoned-cart': {
           this.logger.log(`📧 Processing abandoned cart email`);
-          await this.emailService.sendAbandonedCart(
+          const sent = await this.emailService.sendAbandonedCart(
             (data as { data: AbandonedCartEmailData }).data,
           );
+          if (!sent) throw new Error('Abandoned cart email delivery failed');
           this.logger.log(`✅ Abandoned cart email sent`);
           break;
+        }
 
         case 'low-stock-alert': {
           this.logger.log(`📧 Processing low stock alert`);
@@ -90,10 +103,11 @@ export class EmailQueueProcessor extends WorkerHost {
             data: LowStockAlertData;
             adminEmail: string;
           };
-          await this.emailService.sendLowStockAlert(
+          const sent = await this.emailService.sendLowStockAlert(
             lowStockData.adminEmail,
             lowStockData.data,
           );
+          if (!sent) throw new Error('Low stock alert email delivery failed');
           this.logger.log(`✅ Low stock alert sent`);
           break;
         }
@@ -114,12 +128,17 @@ export class EmailQueueProcessor extends WorkerHost {
             return;
           }
 
+          let anyFailed = false;
           for (const adminEmail of adminEmails) {
-            await this.emailService.sendAdminNotification({
+            const sent = await this.emailService.sendAdminNotification({
               adminEmails: [adminEmail],
               subject: adminData.subject,
               content: adminData.content,
             });
+            if (!sent) anyFailed = true;
+          }
+          if (anyFailed) {
+            throw new Error('One or more admin notification emails failed');
           }
 
           this.logger.log(
@@ -131,7 +150,10 @@ export class EmailQueueProcessor extends WorkerHost {
         case 'first-order-coupon': {
           this.logger.log(`📧 Processing first-order coupon email`);
           const couponData = data as { data: FirstOrderCouponEmailData };
-          await this.emailService.sendFirstOrderCoupon(couponData.data);
+          const sent = await this.emailService.sendFirstOrderCoupon(
+            couponData.data,
+          );
+          if (!sent) throw new Error('First-order coupon email delivery failed');
           this.logger.log(`✅ First-order coupon email sent successfully`);
           break;
         }
@@ -141,9 +163,12 @@ export class EmailQueueProcessor extends WorkerHost {
           const invitationData = data as {
             data: GuestAccountInvitationEmailData;
           };
-          await this.emailService.sendGuestAccountInvitation(
+          const sent = await this.emailService.sendGuestAccountInvitation(
             invitationData.data,
           );
+          if (!sent) {
+            throw new Error('Guest account invitation email delivery failed');
+          }
           this.logger.log(
             `✅ Guest account invitation email sent successfully`,
           );

@@ -25,23 +25,33 @@ async function getSharedNavigation(): Promise<NavigationItem[]> {
   return navPromise;
 }
 
-export default function Footer() {
-  const [navigation, setNavigation] = useState<NavigationItem[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function Footer({
+  initialNavigation,
+}: {
+  initialNavigation?: NavigationItem[];
+} = {}) {
+  const [navigation, setNavigation] = useState<NavigationItem[]>(initialNavigation || []);
+  const [loading, setLoading] = useState(!initialNavigation);
 
   useEffect(() => {
+    if (initialNavigation && initialNavigation.length > 0) {
+      cachedNavigation = initialNavigation;
+      setNavigation(initialNavigation);
+      setLoading(false);
+      return;
+    }
     async function fetchNav() {
       try {
         const data = await getSharedNavigation();
         setNavigation(data);
-      } catch (error) {
+      } catch {
         // Error handled silently - navigation will be empty
       } finally {
         setLoading(false);
       }
     }
     fetchNav();
-  }, []);
+  }, [initialNavigation]);
 
   // Support links - can be extended with dynamic CMS pages in the future
   const supportLinks = [

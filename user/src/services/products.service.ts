@@ -128,5 +128,7 @@ export async function getSearchIndex(): Promise<{
   return apiGet<{
     products: SearchIndexProduct[];
     categories: SearchIndexCategory[];
-  }>(`${PRODUCTS_ENDPOINT}/search-index`);
+  }>(`${PRODUCTS_ENDPOINT}/search-index`, {
+    next: { revalidate: 300, tags: ["products"] },
+  });
 }

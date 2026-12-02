@@ -3,6 +3,8 @@ import { generatePageMetadata } from "@/lib/seo-metadata";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import SearchClient from "@/components/common/SearchClient";
+import { getNavigation } from "@/services/categories.service";
+import { getDiscounts } from "@/services/discounts.service";
 
 export const metadata = generatePageMetadata({
   title: 'Search Results | Orouwan',
@@ -11,10 +13,15 @@ export const metadata = generatePageMetadata({
   robots: { index: false, follow: false }, // Don't index search results
 });
 
-export default function SearchPage() {
+export default async function SearchPage() {
+  const [navigation, discounts] = await Promise.all([
+    getNavigation().catch(() => []),
+    getDiscounts({ isActive: true }).catch(() => []),
+  ]);
+
   return (
     <>
-      <Header forceSolid />
+      <Header forceSolid initialNavigation={navigation} />
       <div className="min-h-screen bg-white pt-15">
         <div className="w-full py-8 md:py-12">
           <Suspense
@@ -24,11 +31,11 @@ export default function SearchPage() {
               </div>
             }
           >
-            <SearchClient />
+            <SearchClient initialDiscounts={discounts} />
           </Suspense>
         </div>
       </div>
-      <Footer />
+      <Footer initialNavigation={navigation} />
     </>
   );
 }

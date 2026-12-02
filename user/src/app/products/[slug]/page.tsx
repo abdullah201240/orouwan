@@ -237,7 +237,7 @@ export default async function ProductPage({
   const product: TransformedProduct = {
     id: apiProductData.id, // Add parent product ID
     variantId: requestedVariant?.id || variantsArray[0]?.id,
-    slug: apiProductData.slug,
+    slug: requestedVariant?.slug || apiProductData.slug,
     name: apiProductData.name,
     price: `${apiProductData.price}`,
     shortDescription: apiProductData.shortDescription || '',

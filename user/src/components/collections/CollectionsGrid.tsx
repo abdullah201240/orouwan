@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
@@ -12,6 +12,7 @@ import {
   Plus,
 } from "lucide-react";
 import { transformProductsToCardData, type ProductCardData } from "@/lib/product-transformers";
+import { getCollectionData } from "@/services/collection-data.service";
 import Price from "@/components/common/Price";
 import { trackSelectItem } from "@/components/seo/DataLayer";
 
@@ -39,52 +40,6 @@ import {
 } from "@/components/ui/sheet";
 
 const ITEMS_PER_PAGE = 24;
-const CLIENT_MAX_PAGES = 10; // Support up to 1000 products client-side
-
-// Client-side helper to fetch ALL products with pagination
-async function fetchAllProductsClient(params: {
-  status: string;
-  sortBy?: string;
-  sortOrder?: string;
-  categoryId?: string;
-  daysAgo?: number;
-}): Promise<any[]> {
-  const { getProducts } = await import("@/services/products.service");
-
-  const allProducts: any[] = [];
-
-  for (let page = 1; page <= CLIENT_MAX_PAGES; page++) {
-    const response = await getProducts({
-      status: params.status as any,
-      limit: 100,
-      page,
-      sortBy: params.sortBy,
-      sortOrder: params.sortOrder as any,
-      categoryId: params.categoryId,
-    });
-
-    let filteredData = response.data;
-
-    // If daysAgo is specified, filter products created within that time
-    if (params.daysAgo) {
-      const cutoffDate = new Date();
-      cutoffDate.setDate(cutoffDate.getDate() - params.daysAgo);
-      filteredData = response.data.filter((p: any) => {
-        const createdDate = new Date(p.createdAt);
-        return createdDate >= cutoffDate;
-      });
-    }
-
-    allProducts.push(...filteredData);
-
-    // Stop if we got less than 100 (no more products)
-    if (response.data.length < 100) {
-      break;
-    }
-  }
-
-  return allProducts;
-}
 
 interface CollectionsGridProps {
   products: ProductCardData[];
@@ -137,72 +92,22 @@ export default function CollectionsGrid({
     setPage(1); // Reset to first page
 
     try {
-      let allProducts: any[];
+      const collectionData = await getCollectionData({
+        slug,
+        sortBy: "createdAt",
+        sortOrder: "desc",
+        take: 24,
+      });
 
-      if (slug === "new-arrivals") {
-        // Fetch ALL products from last 90 days
-        allProducts = await fetchAllProductsClient({
-          status: "active",
-          sortBy: "createdAt",
-          sortOrder: "desc",
-          daysAgo: 90,
-        });
-      } else if (slug === "all") {
-        // Fetch ALL products
-        allProducts = await fetchAllProductsClient({
-          status: "active",
-          sortBy: "createdAt",
-          sortOrder: "desc",
-        });
-      } else if (slug.startsWith("discount-")) {
-        // Fetch ALL products and filter by discount eligibility
-        const discountId = slug.replace("discount-", "");
-        const discount = discounts.find(d => String(d.id) === discountId);
-        
-        if (discount) {
-          allProducts = await fetchAllProductsClient({
-            status: "active",
-            sortBy: "createdAt",
-            sortOrder: "desc",
-          });
-          
-          // Filter products based on discount rules
-          if (!discount.applyToAll) {
-            const applicableProductIds = discount.products?.map(p => p.id) || [];
-            const applicableCategoryIds = discount.categories?.map(c => c.id) || [];
-            
-            allProducts = allProducts.filter(product => {
-              return applicableProductIds.includes(product.id) || 
-                     applicableCategoryIds.includes(product.categoryId);
-            });
-          }
-        } else {
-          allProducts = [];
-        }
-      } else {
-        // EFFICIENT FIX: Use categoryId parameter for server-side filtering
-        const category = categories.find(c => c.slug === slug);
-        if (category) {
-          allProducts = await fetchAllProductsClient({
-            status: "active",
-            categoryId: category.id, // Server-side filtering!
-            sortBy: "createdAt",
-            sortOrder: "desc",
-          });
-        } else {
-          allProducts = await fetchAllProductsClient({
-            status: "active",
-          });
-        }
-      }
-
-      // Transform Product[] to ProductCardData[]
-      const cardData = transformProductsToCardData(allProducts);
+      const cardData = transformProductsToCardData(
+        (collectionData.products || []) as unknown as Parameters<typeof transformProductsToCardData>[0],
+        discounts as unknown as Parameters<typeof transformProductsToCardData>[1],
+      );
       setProducts(cardData);
 
       // Update URL without page reload
       router.push(`/collections/${slug}`, { scroll: false });
-    } catch (error) {
+    } catch {
       // Error handled silently - products remain unchanged
     } finally {
       setIsLoading(false);
@@ -218,6 +123,7 @@ export default function CollectionsGrid({
 
   const searchParams = useSearchParams();
   const pathname = usePathname();
+  const hasHydratedFromUrlRef = useRef(false);
 
   // ─── URL Sync Logic ──────────────────────────────────────────────────
 
@@ -241,11 +147,13 @@ export default function CollectionsGrid({
 
     const p = searchParams.get("page");
     if (p) setPage(parseInt(p));
+    hasHydratedFromUrlRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Run once on mount
 
   // 2. Sync state to URL whenever filters change
   useEffect(() => {
-    // Skip if it's the initial render to avoid overwriting URL params
+    if (!hasHydratedFromUrlRef.current) return;
     const params = new URLSearchParams();
 
     if (sortBy) params.set("sort", sortBy);
@@ -343,8 +251,7 @@ export default function CollectionsGrid({
           );
           break;
         case "newest":
-          // Assuming newer products are later in the array
-          arr.reverse();
+          // Server returns newest-first (createdAt desc); preserve order
           break;
         case "popular":
           // Keep original order for popular

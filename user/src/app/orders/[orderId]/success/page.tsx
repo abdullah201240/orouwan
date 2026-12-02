@@ -83,7 +83,7 @@ export default function OrderSuccessPage() {
           tax: 0,
           coupon: (order as any).couponCode || "",
           items: order.items.map((item) => ({
-            item_id: String(item.variantId) || item.sku,
+            item_id: String((item as unknown as { productId?: number | string }).productId || item.variantId || item.sku),
             item_name: item.productName,
             price: Number(item.price),
             quantity: item.quantity,
@@ -102,14 +102,14 @@ export default function OrderSuccessPage() {
         //
         // eventID is used for server-side deduplication (Conversions API).
         eventID: `purchase_${order.id}_${Date.now()}`,
-        content_ids: order.items.map((item) => String(item.variantId || item.sku)),
+        content_ids: order.items.map((item) => String((item as unknown as { productId?: number | string }).productId || item.variantId || item.sku)),
         content_type: "product",
         content_name: order.items.length === 1
           ? order.items[0]?.productName || ""
           : order.items.map((i) => i.productName).join(", "),
         content_category: order.items[0]?.categoryName || order.items[0]?.categoryId || "",
         contents: order.items.map((item) => ({
-          id: String(item.variantId || item.sku),        // must match your Meta Catalog product ID
+          id: String((item as unknown as { productId?: number | string }).productId || item.variantId || item.sku),        // must match your Meta Catalog product ID
           quantity: item.quantity,                        // integer
           item_price: Number(item.price),                 // price per unit (NOT total)
         })),

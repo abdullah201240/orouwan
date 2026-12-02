@@ -1,7 +1,7 @@
 "use client";
 
 import { getCookie, setCookie } from '@/lib/cookies';
-import { pushToDataLayer } from '@/components/seo/DataLayer';
+import { pushToDataLayer, trackAddToCart } from '@/components/seo/DataLayer';
 
 import React, {
   createContext,
@@ -106,8 +106,21 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
     const loadCart = async () => {
       try {
-        let sid = getOrCreateSessionId();
         const guestSid = getCookie("cart_session_id") || localStorage.getItem("cart_session_id");
+
+        // Fast-path for first-time guests with no existing cart session: skip network fetch
+        if (!currentUserId && !guestSid) {
+          setItems([]);
+          setTotalPrice(0);
+          setDiscount(0);
+          setAppliedDiscounts([]);
+          setFinalPrice(0);
+          setIsLoading(false);
+          lastLoadedUserIdRef.current = currentUserId;
+          return;
+        }
+
+        let sid = guestSid || getOrCreateSessionId();
 
         // If user is logged in, use their user ID as the cart session ID
         if (currentUserId) {
@@ -264,24 +277,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         // Only open the cart drawer AFTER a successful add
         setIsCartOpen(true);
         
-        // Track add_to_cart event
+        // Track add_to_cart event (DataLayer + Meta Pixel)
         const addedItem = cart.items.find(item => item.variantId === numericVariantId);
         if (addedItem) {
-          pushToDataLayer({
-            event: 'add_to_cart',
-            ecommerce: {
-              currency: 'BDT',
-              value: addedItem.price * quantity,
-              items: [{
-                item_id: String(addedItem.variantId) || addedItem.sku,
-                item_name: addedItem.productName,
-                price: addedItem.price,
-                quantity: quantity,
-                item_brand: 'Orouwan',
-                item_variant: addedItem.variantName ? `${addedItem.variantName} / ${addedItem.size}` : addedItem.size,
-                item_category: addedItem.categoryName || addedItem.categoryId || '',
-              }],
-            },
+          trackAddToCart({
+            item_id: String((addedItem as unknown as { productId?: number | string }).productId || addedItem.variantId || addedItem.sku),
+            item_name: addedItem.productName,
+            price: addedItem.price,
+            quantity,
+            item_variant: addedItem.variantName ? `${addedItem.variantName} / ${addedItem.size}` : addedItem.size,
+            item_category: addedItem.categoryName || (addedItem.categoryId ? String(addedItem.categoryId) : ''),
           });
         }
       } catch {

@@ -72,6 +72,28 @@ export class StockController {
     return this.stockService.getLowStock(query);
   }
 
+  // ─── Get Stock Movements ─────────────────────────────────────────────────
+
+  @Get('movements')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get stock movements' })
+  @ApiResponse({ status: 200, description: 'Return stock movements' })
+  async getMovements(@Query() query: Record<string, string>) {
+    return this.stockService.getMovements(query);
+  }
+
+  // ─── Get Inventory Value ─────────────────────────────────────────────────
+
+  @Get('inventory-value')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get inventory value report' })
+  @ApiResponse({ status: 200, description: 'Return inventory value' })
+  async getInventoryValue() {
+    return this.stockService.getInventoryValue();
+  }
+
   // ─── Get Single Stock Item ───────────────────────────────────────────────
 
   @Get(':id')
@@ -103,28 +125,6 @@ export class StockController {
         >
       )?.id as string) || 'system';
     return this.stockService.adjustStock(id, data, userId);
-  }
-
-  // ─── Get Stock Movements ─────────────────────────────────────────────────
-
-  @Get('movements')
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get stock movements' })
-  @ApiResponse({ status: 200, description: 'Return stock movements' })
-  async getMovements(@Query() query: Record<string, string>) {
-    return this.stockService.getMovements(query);
-  }
-
-  // ─── Get Inventory Value ─────────────────────────────────────────────────
-
-  @Get('inventory-value')
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get inventory value report' })
-  @ApiResponse({ status: 200, description: 'Return inventory value' })
-  async getInventoryValue() {
-    return this.stockService.getInventoryValue();
   }
 
   // ─── Bulk Adjust Stock ───────────────────────────────────────────────────

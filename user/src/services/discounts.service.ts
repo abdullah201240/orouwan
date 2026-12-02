@@ -19,5 +19,7 @@ export async function getDiscounts(
     ? `${DISCOUNTS_ENDPOINT}?${queryString}`
     : DISCOUNTS_ENDPOINT;
 
-  return apiGet<Discount[]>(url);
+  return apiGet<Discount[]>(url, {
+    next: { revalidate: 60, tags: ["discounts"] },
+  });
 }

@@ -194,7 +194,7 @@ export class CartService {
       where: { id: { in: variantIds } },
       include: {
         inventory: true,
-        product: true,
+        product: { include: { category: true } },
       },
     });
 
@@ -212,7 +212,14 @@ export class CartService {
     await this.prisma.$transaction(async (tx) => {
       for (const item of dto.items) {
         const variant = variantMap.get(item.variantId);
-        if (!variant || !variant.product) {
+        if (
+          !variant ||
+          !variant.product ||
+          (variant.product.status !== undefined &&
+            variant.product.status !== 'active') ||
+          variant.product.deletedAt != null ||
+          variant.product.category?.deletedAt != null
+        ) {
           throw new NotFoundException(`Variant ${item.variantId} not found`);
         }
 

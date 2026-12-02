@@ -122,7 +122,7 @@ export default function ScannerPage() {
         ...scannedProduct,
         stock: {
           ...scannedProduct.stock,
-          quantity: scannedProduct.stock.quantity - quantity,
+          quantity: (scannedProduct.stock.stock ?? 0) - quantity,
         },
       });
 
@@ -139,7 +139,7 @@ export default function ScannerPage() {
     }
   };
 
-  const totalAvailable = scannedProduct?.stock?.quantity || 0;
+  const totalAvailable = scannedProduct?.stock?.stock || 0;
 
   return (
     <div className="space-y-6">
@@ -231,13 +231,13 @@ export default function ScannerPage() {
                   <div>
                     <Label className="text-muted-foreground">SKU</Label>
                     <p className="font-mono text-sm bg-muted px-2 py-1 rounded inline-block mt-1">
-                      {scannedProduct.variant?.inventory?.[0]?.sku || sku}
+                      {scannedProduct.stock?.sku || sku}
                     </p>
                   </div>
                   <div>
                     <Label className="text-muted-foreground">Variant</Label>
                     <p className="font-semibold">
-                      {scannedProduct.variant?.color?.name || 'N/A'} / {scannedProduct.variant?.inventory?.[0]?.size || 'N/A'}
+                      {scannedProduct.variant?.color?.name || 'N/A'} / {scannedProduct.stock?.size || 'N/A'}
                     </p>
                   </div>
                   <div>
@@ -257,7 +257,7 @@ export default function ScannerPage() {
                   <div className="p-3 rounded-lg bg-muted/30">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-medium">Total Available</span>
-                      <span className="text-sm font-bold">{scannedProduct.stock?.quantity || 0} units</span>
+                      <span className="text-sm font-bold">{scannedProduct.stock?.stock || 0} units</span>
                     </div>
                     <div className="mt-2 text-xs text-muted-foreground">
                       Unit Price: ৳{scannedProduct.stock?.buyingPrice || 0} • 

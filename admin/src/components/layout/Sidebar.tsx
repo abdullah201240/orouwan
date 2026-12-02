@@ -25,6 +25,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useAuth } from '@/context/AuthContext';
 
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
@@ -185,14 +186,11 @@ export default function Sidebar({ onToggle, isMobileOpen, onClose }: {
     }
   }, [pathname, isCollapsed]);
 
+  const { logout } = useAuth();
   const filteredNavigation = navigation;
 
-  // Logout is now handled by Header component
-  // This function is kept for backward compatibility but not used
-  const handleLogout = () => {
-    document.cookie = 'admin-auth=; path=/; max-age=0';
-    router.push('/login');
-    router.refresh();
+  const handleLogout = async () => {
+    await logout();
   };
 
   return (

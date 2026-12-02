@@ -29,7 +29,11 @@ export async function getShippingSettings(
     if (userId) params.append('userId', userId);
     const queryString = params.toString();
     const url = queryString ? `/shipping-settings?${queryString}` : '/shipping-settings';
-    const response = await apiGet<ShippingSettings>(url);
+    const isPersonalized = Boolean(email || userId);
+    const response = await apiGet<ShippingSettings>(
+      url,
+      isPersonalized ? { cache: 'no-store' } : { next: { revalidate: 300, tags: ['shipping-settings'] } },
+    );
     return { data: response };
   } catch (error) {
     return {

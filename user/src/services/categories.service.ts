@@ -25,7 +25,9 @@ export async function getCategories(
     ? `${CATEGORIES_ENDPOINT}?${queryString}`
     : CATEGORIES_ENDPOINT;
 
-  return apiGet<PaginatedResponse<Category>>(url);
+  return apiGet<PaginatedResponse<Category>>(url, {
+    next: { revalidate: 300, tags: ["categories"] },
+  });
 }
 
 export async function getFeaturedCategories(
@@ -40,5 +42,7 @@ export async function getFeaturedCategories(
 }
 
 export async function getNavigation(): Promise<NavigationItem[]> {
-  return apiGet<NavigationItem[]>(`${CATEGORIES_ENDPOINT}/navigation`);
+  return apiGet<NavigationItem[]>(`${CATEGORIES_ENDPOINT}/navigation`, {
+    next: { revalidate: 300, tags: ["navigation", "categories"] },
+  });
 }

@@ -68,6 +68,10 @@ export default function GoogleOneTap() {
     }
   }, [session, isPending, scriptLoaded]);
 
+  if (isPending || session) {
+    return null;
+  }
+
   return (
     <Script
       src="https://accounts.google.com/gsi/client"

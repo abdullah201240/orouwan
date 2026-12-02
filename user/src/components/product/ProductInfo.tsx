@@ -160,17 +160,16 @@ export default function ProductInfo({
 
   // ── Effects ──────────────────────────────────────────────────────────────────
 
-  // Eagerly load size chart — product API returns only {id,name,slug}, so we always fetch full data
+  // Lazy-load size chart only when the Size Guide drawer is opened
   useEffect(() => {
+    if (!sizeGuideOpen || sizeChart !== null) return;
     async function loadSizeChart() {
       try {
-        // Prefer fetching by explicit sizeChartId from the product
         const chartId = product.sizeChartId || product.sizeChart?.id;
         if (chartId) {
           const res = await getSizeChartById(String(chartId));
           if (res && res.sizes && res.sizes.length > 0) { setSizeChart(res); return; }
         }
-        // Fallback: lookup by category
         if (product.categoryId) {
           const res = await getSizeChartByCategory(String(product.categoryId));
           if (res && res.sizes && res.sizes.length > 0) { setSizeChart(res); return; }
@@ -182,7 +181,7 @@ export default function ProductInfo({
       }
     }
     loadSizeChart();
-  }, [product.sizeChartId, product.sizeChart?.id, product.categoryId]);
+  }, [sizeGuideOpen, sizeChart, product.sizeChartId, product.sizeChart?.id, product.categoryId]);
 
   // Sticky ATC scroll listener
   useEffect(() => {
@@ -232,8 +231,6 @@ export default function ProductInfo({
       };
       // Primary storage for fast single-item checkout
       sessionStorage.setItem("buyNowCheckout", JSON.stringify(buyNowItem));
-      // Backup item in cart state so checkout fallback never opens empty
-      await addItem(product.variantId, 1, selectedSize);
       router.push("/checkout");
     } finally {
       setIsAdding(false);

@@ -22,6 +22,9 @@ export async function getShippingSettings(): Promise<{
 }> {
   try {
     const response = await apiClient.get<ShippingSettings>('/shipping-settings');
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to fetch shipping settings' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {
@@ -40,6 +43,9 @@ export async function updateShippingSettings(
 }> {
   try {
     const response = await apiClient.put<ShippingSettings>('/shipping-settings', data);
+    if (!response.success) {
+      return { error: { message: response.error || 'Failed to update shipping settings' } };
+    }
     return { data: response.data };
   } catch (error) {
     return {

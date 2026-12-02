@@ -268,19 +268,10 @@ export default function Header({
       }
     };
     
-    // Only fetch if we don't have initial navigation or it's been a while
+    // Only fetch if we don't have initial navigation
     if (navigation.length === 0) {
       fetchNavigation();
     }
-
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        fetchNavigation();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () =>
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, [initialNavigation, navigation.length]);
 
   useEffect(() => {

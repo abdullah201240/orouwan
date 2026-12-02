@@ -10,6 +10,7 @@ import {
   Request,
   ParseIntPipe,
   UseGuards,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -128,34 +129,6 @@ export class OrdersController {
     return this.ordersService.trackOrder(orderNumber, email, phone);
   }
 
-  @Get(':orderId')
-  @Public()
-  @ApiOperation({ summary: 'Get order by ID' })
-  @ApiResponse({ status: 200, description: 'Order retrieved' })
-  @ApiHeader({ name: 'x-session-id', required: false })
-  async getOrder(
-    @Param('orderId', ParseIntPipe) orderId: number,
-    @Request() req: FastifyRequest,
-    @Headers('x-session-id') sessionId?: string,
-  ) {
-    // Allow verified admin JWT (used by admin/ dashboard) with full order + costing details
-    if (await this.isVerifiedAdmin(req)) {
-      return this.ordersService.getOrderById(orderId, undefined, undefined, true);
-    }
-
-    // Strictly resolve customer userId from verified Better Auth session
-    const userId = await this.getVerifiedCustomerUserId(req);
-    const guestSessionId =
-      sessionId && sessionId.startsWith('session-') ? sessionId : undefined;
-
-    return this.ordersService.getOrderById(
-      orderId,
-      userId,
-      guestSessionId,
-      false,
-    );
-  }
-
   @Get('user')
   @ApiOperation({ summary: 'Get user orders' })
   @ApiResponse({ status: 200, description: 'User orders retrieved' })
@@ -188,11 +161,23 @@ export class OrdersController {
   @Public()
   @ApiOperation({ summary: 'Get guest orders by session ID' })
   @ApiResponse({ status: 200, description: 'Guest orders retrieved' })
+  @ApiHeader({ name: 'x-session-id', required: true })
   async getGuestOrders(
     @Param('sessionId') sessionId: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Request() req?: FastifyRequest,
+    @Headers('x-session-id') headerSessionId?: string,
   ) {
+    const isAdmin = req ? await this.isVerifiedAdmin(req) : false;
+    if (
+      !isAdmin &&
+      (!headerSessionId ||
+        !headerSessionId.startsWith('session-') ||
+        headerSessionId !== sessionId)
+    ) {
+      throw new ForbiddenException('Invalid or mismatched guest session');
+    }
     return this.ordersService.getGuestOrders(
       sessionId,
       page ? parseInt(page) : 1,
@@ -237,6 +222,34 @@ export class OrdersController {
   @ApiResponse({ status: 200, description: 'Order statistics retrieved' })
   async getOrderStats() {
     return this.ordersService.getOrderStats();
+  }
+
+  @Get(':orderId')
+  @Public()
+  @ApiOperation({ summary: 'Get order by ID' })
+  @ApiResponse({ status: 200, description: 'Order retrieved' })
+  @ApiHeader({ name: 'x-session-id', required: false })
+  async getOrder(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Request() req: FastifyRequest,
+    @Headers('x-session-id') sessionId?: string,
+  ) {
+    // Allow verified admin JWT (used by admin/ dashboard) with full order + costing details
+    if (await this.isVerifiedAdmin(req)) {
+      return this.ordersService.getOrderById(orderId, undefined, undefined, true);
+    }
+
+    // Strictly resolve customer userId from verified Better Auth session
+    const userId = await this.getVerifiedCustomerUserId(req);
+    const guestSessionId =
+      sessionId && sessionId.startsWith('session-') ? sessionId : undefined;
+
+    return this.ordersService.getOrderById(
+      orderId,
+      userId,
+      guestSessionId,
+      false,
+    );
   }
 
   @Patch('admin/:orderId/status')

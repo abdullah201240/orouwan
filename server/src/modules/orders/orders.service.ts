@@ -497,7 +497,7 @@ export class OrdersService {
       const variants = await this.prisma.productVariant.findMany({
         where: { id: { in: variantIds } },
         include: {
-          product: true,
+          product: { include: { category: true } },
           color: true,
           inventory: true,
           images: { where: { sortOrder: 0 }, take: 1 },
@@ -510,6 +510,17 @@ export class OrdersService {
 
         if (!variant || !variant.product) {
           throw new NotFoundException(`Variant ${item.variantId} not found`);
+        }
+
+        if (
+          (variant.product.status !== undefined &&
+            variant.product.status !== 'active') ||
+          variant.product.deletedAt != null ||
+          variant.product.category?.deletedAt != null
+        ) {
+          throw new BadRequestException(
+            `Product variant ${item.variantId} is unavailable`,
+          );
         }
 
         // Check stock availability
@@ -1000,6 +1011,18 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
+    if (order.status === 'cancelled' && dto.status !== 'cancelled') {
+      throw new BadRequestException(
+        'Cannot transition a cancelled order to another status',
+      );
+    }
+
+    if (order.status === 'delivered' && dto.status !== 'delivered') {
+      throw new BadRequestException(
+        'Cannot change status of an already delivered order',
+      );
+    }
+
     const updateData: Record<string, unknown> = {
       status: dto.status,
     };
@@ -1045,6 +1068,12 @@ export class OrdersService {
 
         if (result.count === 1) {
           await this.restoreStockForOrder(order, tx);
+          if (order.discountId) {
+            await tx.discount.updateMany({
+              where: { id: order.discountId, usedCount: { gt: 0 } },
+              data: { usedCount: { decrement: 1 } },
+            });
+          }
         }
 
         const refreshed = await tx.order.findUnique({
